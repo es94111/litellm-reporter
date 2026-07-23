@@ -809,6 +809,74 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn retries_transient_status_then_completes_stable_snapshot() {
+        #[derive(Clone)]
+        struct TransientThenSuccess {
+            calls: Arc<AtomicUsize>,
+        }
+
+        impl Respond for TransientThenSuccess {
+            fn respond(&self, _request: &Request) -> ResponseTemplate {
+                if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    ResponseTemplate::new(429)
+                } else {
+                    ResponseTemplate::new(200).set_body_json(json!({
+                        "data": [log("req-retried", "2026-07-23T00:00:00Z")],
+                        "total": 1,
+                        "page": 1,
+                        "page_size": 2,
+                        "total_pages": 1
+                    }))
+                }
+            }
+        }
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(TransientThenSuccess {
+                calls: Arc::new(AtomicUsize::new(0)),
+            })
+            .mount(&server)
+            .await;
+        let mut retry_options = options();
+        retry_options.request_attempts = 2;
+        let client = LiteLlmClient::new(&server.uri(), "sk-synthetic-test", retry_options)
+            .expect("valid client");
+        let records = client
+            .fetch_spend_logs(range())
+            .await
+            .expect("retry should recover");
+        assert_eq!(records[0].request_id, "req-retried");
+    }
+
+    #[tokio::test]
+    async fn reports_request_timeout() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_millis(50))
+                    .set_body_json(json!({
+                        "data": [],
+                        "total": 0,
+                        "page": 1,
+                        "page_size": 2,
+                        "total_pages": 0
+                    })),
+            )
+            .mount(&server)
+            .await;
+        let mut timeout_options = options();
+        timeout_options.timeout = Duration::from_millis(5);
+        let client = LiteLlmClient::new(&server.uri(), "sk-synthetic-test", timeout_options)
+            .expect("valid client");
+        assert!(matches!(
+            client.fetch_spend_logs(range()).await,
+            Err(ApiError::Transport(_))
+        ));
+    }
+
+    #[tokio::test]
     async fn rejects_malformed_json_and_missing_required_fields() {
         let malformed = MockServer::start().await;
         Mock::given(method("GET"))

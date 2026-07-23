@@ -379,6 +379,9 @@ fn group_by<'a>(
     for record in records {
         groups.entry(key(record)).or_default().push(record);
     }
+    for records in groups.values_mut() {
+        records.sort_unstable_by(|left, right| left.request_id.cmp(&right.request_id));
+    }
     groups
 }
 

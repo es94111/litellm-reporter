@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 44d1736dcf14117639ea61c373cd8340c8cb5dc3610e5a28d9cf8ca5d2ac1ddf # shrinks to input = [(0, 0, false), (0, 0, false), (0, 0, false), (0, 0, false), (0, 0, false), (0, 0, false), (0, 0, false), (0, 0, false), (0, 0, false), (0, 0, false), (0, 0, false), (0, 0, false), (0, 0, false), (0, 0, false), (0, 0, false), (0, 0, false), (0, 0, false), (0, 0, false), (0, 0, false), (0, 0, false), (0, 0, false), (0, 0, false), (0, 0, false), (0, 0, false), (0, 0, false), (0, 0, false), (0, 0, false), (0, 0, false), (0, 0, false), (0, 0, false), (0, 0, false), (0, 0, false), (0, 106, true), (78673, 9957, true), (14629, 2362, true), (19487, 4014, false), (19012, 4748, true), (76905, 675, true), (66792, 7004, true), (28176, 5868, true), (89002, 6331, false), (79049, 3406, false), (8409, 1886, true), (26281, 219, true), (4227, 1155, false)]
