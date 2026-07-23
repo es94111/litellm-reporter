@@ -32,6 +32,49 @@
 
 * * *
 
+## LiteLLM 最小權限
+
+建議將報表專用金鑰所屬使用者設為 `proxy_admin_viewer`，或配置具備等效全域唯讀能力的自訂角色；不要使用可修改伺服器設定的 `proxy_admin`。
+
+金鑰的 `allowed_routes` 只需包含：
+
+```json
+{
+  "allowed_routes": [
+    "/spend/logs/v2",
+    "/key/list"
+  ]
+}
+```
+
+在 LiteLLM Admin UI 編輯金鑰時，可直接在 `Allowed Routes` 欄位填入：
+
+```text
+/spend/logs/v2, /key/list
+```
+
+若只能使用 `Key Type` 預設選項，請選擇 `Management`。`AI APIs` 不包含上述兩個端點，會使報表無法取得 Spend Log；`Full Access` 則會開放本工具不需要的 AI API 與其他路由，不符合最小權限原則。
+
+路由允許清單與 RBAC 是兩層獨立檢查：
+
+- `allowed_routes` 決定金鑰可呼叫哪些路由。
+- `proxy_admin_viewer` 或等效角色決定是否可以讀取全域 Spend Log 與 Key List。
+- 只有路由允許清單而沒有對應 RBAC 權限，請求仍會收到 HTTP 401 或 403。
+
+若使用 `--identity-enrichment off`，工具不會呼叫 `/key/list`，此時可將允許清單進一步縮減為：
+
+```json
+{
+  "allowed_routes": [
+    "/spend/logs/v2"
+  ]
+}
+```
+
+此設定只會產生 Spend Log 已有欄位可支援的報表內容，不會補入 Key List 的身分資訊。
+
+* * *
+
 ## 安裝
 
 全域安裝：
