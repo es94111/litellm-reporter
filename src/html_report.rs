@@ -371,7 +371,7 @@ fn virtual_key_panel(report: &Report) -> String {
         "panel-keys",
         "tab-keys",
         "Virtual Key 排行",
-        "依成本排序，身分欄位由 active 與 deleted Key 補強。",
+        "",
         &["#", "Alias", "使用者", "團隊"],
         &rows,
         report.virtual_keys.is_empty(),
@@ -633,12 +633,17 @@ fn panel_custom(
         rows.to_owned()
     };
     let hidden_attribute = if hidden { " hidden" } else { "" };
+    let copy_html = if copy.is_empty() {
+        String::new()
+    } else {
+        format!(r#"<p class="section-copy">{}</p>"#, escape_html(copy))
+    };
     format!(
-        r#"<section class="panel" id="{id}" role="tabpanel" aria-labelledby="{labelled_by}"{hidden_attribute}><div class="panel-heading"><h2>{title}</h2><p class="section-copy">{copy}</p></div><div class="table-frame"><table><thead><tr>{header}</tr></thead><tbody>{body}</tbody></table></div></section>"#,
+        r#"<section class="panel" id="{id}" role="tabpanel" aria-labelledby="{labelled_by}"{hidden_attribute}><div class="panel-heading"><h2>{title}</h2>{copy_html}</div><div class="table-frame"><table><thead><tr>{header}</tr></thead><tbody>{body}</tbody></table></div></section>"#,
         id = escape_html(id),
         labelled_by = escape_html(labelled_by),
         title = escape_html(title),
-        copy = escape_html(copy)
+        copy_html = copy_html
     )
 }
 
@@ -722,6 +727,7 @@ mod tests {
         assert!(html.contains("<h1>LiteLLM 每日脈動</h1>"));
         assert!(html.contains(r#"rel="icon" type="image/png" href="data:image/png;base64,"#));
         assert!(html.contains("data:image/webp;base64,"));
+        assert!(!html.contains("依成本排序，身分欄位由 active 與 deleted Key 補強。"));
         assert!(html.contains(r#"href="https://www.facebook.com/will.fans/""#));
         assert!(html.contains(r#"href="https://github.com/doggy8088/litellm-reporter""#));
     }

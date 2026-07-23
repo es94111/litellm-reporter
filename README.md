@@ -97,9 +97,9 @@ litellm-reporter generate [OPTIONS]
 | --- | --- | --- |
 | `--day YYYY-MM-DD\|today\|yesterday` | `today` | 依指定時區選取本地日 |
 | `--timezone IANA_TIMEZONE` | `Asia/Taipei` | 例如 `Asia/Taipei`、`America/New_York` |
-| `--output-dir PATH` | `./reports/litellm-spend` | 報表輸出目錄 |
+| `--output-dir PATH` | `./reports` | 報表輸出目錄 |
 | `--format all\|csv\|html` | `all` | 產生全部、僅 CSV 或僅 HTML |
-| `--base-url URL` | 環境變數 | 也可使用 `LITELLM_REPORTER_BASE_URL` |
+| `--base-url URL` | `http://127.0.0.1:4000/` | 也可使用 `LITELLM_REPORTER_BASE_URL`；未設定或值為空白時使用預設值 |
 | `--api-key-stdin` | 關閉 | 從標準輸入讀取 API Key |
 | `--identity-enrichment best-effort\|required\|off` | `best-effort` | 控制 `/key/list` 身分補強 |
 | `--exclude-user-id VALUE` | 無 | 依完整 User ID 排除，可重複 |

@@ -19,7 +19,8 @@ use crate::html_report::{SloConfig, render_html};
 use crate::report::{Exclusions, ReportInfo, build_report};
 
 const DEFAULT_TIMEZONE: &str = "Asia/Taipei";
-const DEFAULT_OUTPUT_DIR: &str = "./reports/litellm-spend";
+const DEFAULT_OUTPUT_DIR: &str = "./reports";
+const DEFAULT_BASE_URL: &str = "http://127.0.0.1:4000/";
 const BASE_URL_ENV: &str = "LITELLM_REPORTER_BASE_URL";
 const API_KEY_ENV: &str = "LITELLM_REPORTER_API_KEY";
 
@@ -62,7 +63,11 @@ pub struct GenerateArgs {
     pub format: OutputFormat,
 
     /// `LiteLLM` Proxy Base URL。
-    #[arg(long, env = BASE_URL_ENV, help = "LiteLLM Proxy Base URL。")]
+    #[arg(
+        long,
+        env = BASE_URL_ENV,
+        help = "LiteLLM Proxy Base URL；未設定或空白時使用 http://127.0.0.1:4000/。"
+    )]
     pub base_url: Option<String>,
 
     /// 從標準輸入讀取 API Key。
@@ -156,12 +161,7 @@ pub async fn run(cli: Cli) -> Result<GenerationSummary> {
 
 async fn generate(arguments: GenerateArgs) -> Result<GenerationSummary> {
     let resolved = resolve_day(&arguments.day, &arguments.timezone, Utc::now())?;
-    let base_url = arguments
-        .base_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .context("缺少 --base-url 或 LITELLM_REPORTER_BASE_URL")?;
+    let base_url = resolve_base_url(arguments.base_url.as_deref());
     let api_key = read_api_key(arguments.api_key_stdin)?;
     let client = LiteLlmClient::new(base_url, api_key, ClientOptions::default())?;
     let mut records = client.fetch_spend_logs(resolved.range).await?;
@@ -214,6 +214,13 @@ async fn generate(arguments: GenerateArgs) -> Result<GenerationSummary> {
         records: retained.len(),
         files: file_count,
     })
+}
+
+fn resolve_base_url(value: Option<&str>) -> &str {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(DEFAULT_BASE_URL)
 }
 
 fn load_slo(path: Option<&Path>) -> Result<SloConfig> {
@@ -404,6 +411,32 @@ mod tests {
             error
                 .to_string()
                 .contains("unexpected argument '--api-key'")
+        );
+    }
+
+    #[test]
+    fn defaults_output_directory_to_reports() {
+        let cli =
+            Cli::try_parse_from(["litellm-reporter", "generate"]).expect("valid CLI arguments");
+        match cli.command {
+            Command::Generate(arguments) => {
+                assert_eq!(arguments.output_dir, PathBuf::from("./reports"));
+            }
+        }
+    }
+
+    #[test]
+    fn defaults_base_url_when_missing_or_blank() {
+        assert_eq!(resolve_base_url(None), DEFAULT_BASE_URL);
+        assert_eq!(resolve_base_url(Some("")), DEFAULT_BASE_URL);
+        assert_eq!(resolve_base_url(Some(" \t\n ")), DEFAULT_BASE_URL);
+    }
+
+    #[test]
+    fn trims_explicit_base_url() {
+        assert_eq!(
+            resolve_base_url(Some(" https://litellm.example.com/ ")),
+            "https://litellm.example.com/"
         );
     }
 
