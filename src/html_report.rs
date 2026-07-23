@@ -9,8 +9,13 @@ use crate::report::{Metrics, Report};
 const REPORT_CSS: &str = include_str!("../assets/report.css");
 const REPORT_JS: &str = include_str!("../assets/report.js");
 const DEFAULT_SLO: &str = include_str!("../assets/default-slo.json");
+const REPORT_AMBIENT_B64: &str = include_str!("../assets/brand/report-ambient-v1.webp.b64");
+const BRAND_LOGO_B64: &str = include_str!("../assets/brand/daily-pulse-logo-v2.png.b64");
+const FAVICON_B64: &str = include_str!("../assets/brand/favicon-v2.png.b64");
 const DEFAULT_USER_ID: &str = "default_user_id";
 const LATENCY_WARNING_MS: u64 = 60_000;
+const TOKEN_WARNING_THRESHOLD: u64 = 100_000_000;
+const TOKEN_DANGER_THRESHOLD: u64 = 200_000_000;
 
 /// 報表使用的 SLO 門檻。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -56,6 +61,7 @@ pub enum HtmlReportError {
 /// # Errors
 ///
 /// 報表 JSON 無法序列化時回傳錯誤。
+#[allow(clippy::too_many_lines)]
 pub fn render_html(report: &Report, slo: &SloConfig) -> Result<String, HtmlReportError> {
     let data = serde_json::to_string(&serde_json::json!({
         "report": report,
@@ -63,62 +69,124 @@ pub fn render_html(report: &Report, slo: &SloConfig) -> Result<String, HtmlRepor
     }))
     .map_err(HtmlReportError::Json)?;
     let overview = &report.overview;
-    let title = format!("LiteLLM 用量報表 {}", report.info.day);
+    let title = format!("LiteLLM 每日脈動 · {}", report.info.day);
+    let asset_css = format!(
+        r#":root{{--report-ambient-image:url("data:image/webp;base64,{}");--brand-logo-image:url("data:image/png;base64,{}");}}"#,
+        REPORT_AMBIENT_B64.trim(),
+        BRAND_LOGO_B64.trim()
+    );
+    let favicon = format!("data:image/png;base64,{}", FAVICON_B64.trim());
 
     Ok(format!(
-        r#"<!doctype html>
+        r##"<!doctype html>
 <html lang="zh-Hant-TW">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light">
+<meta name="description" content="LiteLLM 成本、Token、效能與可靠度的每日營運觀測報表">
 <title>{title}</title>
-<style>{css}</style>
+<link rel="icon" type="image/png" href="{favicon}">
+<style>{asset_css}{css}</style>
 </head>
 <body>
-<main class="shell">
+<a class="skip-link" href="#report-content">跳到報表內容</a>
+<main class="shell" id="report-content">
   <header class="masthead">
-    <div class="brand">
-      <div class="brand-mark" aria-hidden="true">LR</div>
-      <div>
-        <h1>LiteLLM 用量報表</h1>
-        <p class="subtitle">成本、效能與可靠度的單日快照</p>
+    <nav class="topbar" aria-label="報表識別">
+      <a class="brand" href="#report-content" aria-label="LiteLLM 每日脈動首頁">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span>
+          <strong class="brand-name">LiteLLM 每日脈動</strong>
+          <span class="brand-edition">每日營運觀測</span>
+        </span>
+      </a>
+      <span class="report-stamp">
+        <span>報表日期</span>
+        <strong>{day}</strong>
+      </span>
+    </nav>
+    <div class="hero-layout">
+      <div class="hero-copy">
+        <p class="eyebrow">LiteLLM 運行洞察 · {timezone}</p>
+        <h1>LiteLLM 每日脈動</h1>
+        <p class="subtitle">以單日視角掌握成本、Token、效能與可靠度，讓每一個異常訊號都有清楚脈絡。</p>
       </div>
+      <dl class="meta">
+        <div>
+          <dt>統計時區</dt>
+          <dd>{timezone}</dd>
+        </div>
+        <div>
+          <dt>UTC 統計區間</dt>
+          <dd><span>{start_utc}</span><span>{end_utc}</span></dd>
+        </div>
+      </dl>
     </div>
-    <p class="meta">
-      <span>報表日期 {day} · {timezone}</span>
-      <span>UTC {start_utc} 至 {end_utc}</span>
-    </p>
   </header>
 
-  <section class="overview-grid" aria-label="總覽指標">
-    {overview_cards}
-  </section>
+  <div class="signal-grid">
+    <section class="overview-section" aria-labelledby="overview-title">
+      <header class="section-heading">
+        <div>
+          <p class="section-kicker">今日摘要</p>
+          <h2 id="overview-title">核心脈動</h2>
+        </div>
+        <p class="section-copy">關鍵用量與效能指標</p>
+      </header>
+      <div class="overview-grid" aria-label="總覽指標">
+        {overview_cards}
+      </div>
+    </section>
 
-  <section class="slo-grid" aria-label="SLO 狀態">
-    {slo_cards}
-  </section>
-
-  <div class="toolbar">
-    <div class="tabs" role="tablist" aria-label="報表資料表">
-      <button class="tab" id="tab-keys" role="tab" aria-controls="panel-keys" aria-selected="true">Virtual Key</button>
-      <button class="tab" id="tab-users" role="tab" aria-controls="panel-users" aria-selected="false" tabindex="-1">使用者</button>
-      <button class="tab" id="tab-models" role="tab" aria-controls="panel-models" aria-selected="false" tabindex="-1">模型</button>
-      <button class="tab" id="tab-slow" role="tab" aria-controls="panel-slow" aria-selected="false" tabindex="-1">最慢請求</button>
-    </div>
-    <label>
-      <span class="metric-label">篩選目前資料表</span>
-      <input class="filter" type="search" placeholder="輸入 Alias、使用者或模型" data-table-filter>
-    </label>
+    <section class="slo-section" aria-labelledby="slo-title">
+      <header class="section-heading">
+        <div>
+          <p class="section-kicker">SLO 狀態</p>
+          <h2 id="slo-title">服務健康度</h2>
+        </div>
+        <span class="live-indicator"><span aria-hidden="true"></span>單日狀態</span>
+      </header>
+      <div class="slo-grid" aria-label="SLO 狀態">
+        {slo_cards}
+      </div>
+    </section>
   </div>
 
-  {key_panel}
-  {user_panel}
-  {model_panel}
-  {slow_panel}
+  <section class="explorer" aria-labelledby="explorer-title">
+    <header class="explorer-heading">
+      <div>
+        <p class="section-kicker">明細導覽</p>
+        <h2 id="explorer-title">排名與請求明細</h2>
+      </div>
+      <p class="section-copy">切換觀測維度、搜尋目前資料表，並點選欄位標題排序。</p>
+    </header>
+
+    <div class="toolbar">
+      <div class="tabs" role="tablist" aria-label="報表資料表">
+        <button class="tab" id="tab-keys" role="tab" aria-controls="panel-keys" aria-selected="true" data-filter-placeholder="輸入 Alias、使用者或團隊"><span class="tab-index">01</span><span>Virtual Key</span></button>
+        <button class="tab" id="tab-users" role="tab" aria-controls="panel-users" aria-selected="false" data-filter-placeholder="輸入使用者或 User ID" tabindex="-1"><span class="tab-index">02</span><span>使用者</span></button>
+        <button class="tab" id="tab-models" role="tab" aria-controls="panel-models" aria-selected="false" data-filter-placeholder="輸入模型或 Provider" tabindex="-1"><span class="tab-index">03</span><span>模型</span></button>
+        <button class="tab" id="tab-slow" role="tab" aria-controls="panel-slow" aria-selected="false" data-filter-placeholder="輸入 Request ID、Alias、使用者或模型" tabindex="-1"><span class="tab-index">04</span><span>最慢請求</span></button>
+      </div>
+      <label class="filter-control">
+        <span class="metric-label">篩選目前資料表</span>
+        <span class="filter-wrap">
+          <svg class="filter-icon" aria-hidden="true" viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5.5"></circle><path d="m13 13 4 4"></path></svg>
+          <input class="filter" type="search" placeholder="輸入 Alias、使用者或團隊" data-table-filter>
+        </span>
+        <span class="filter-status" data-filter-status aria-live="polite"></span>
+      </label>
+    </div>
+
+    {key_panel}
+    {user_panel}
+    {model_panel}
+    {slow_panel}
+  </section>
 
   <footer class="footer">
-    <span>本工具由 <a href="https://www.facebook.com/will.fans/">Will 保哥的技術交流中心</a> 設計與製作 | <a href="https://github.com/doggy8088/litellm-reporter">litellm-reporter</a> {version}</span>
+    <span class="footer-brand"><span class="footer-mark" aria-hidden="true"></span><span>本工具由 <a href="https://www.facebook.com/will.fans/">Will 保哥的技術交流中心</a> 設計與製作 | <a href="https://github.com/doggy8088/litellm-reporter">litellm-reporter</a> {version}</span></span>
     <span>產生時間 {generated_at}</span>
   </footer>
 </main>
@@ -126,8 +194,10 @@ pub fn render_html(report: &Report, slo: &SloConfig) -> Result<String, HtmlRepor
 <script>{js}</script>
 </body>
 </html>
-"#,
+"##,
         title = escape_html(&title),
+        favicon = favicon,
+        asset_css = asset_css,
         css = REPORT_CSS,
         day = report.info.day,
         timezone = escape_html(&report.info.timezone),
@@ -150,7 +220,7 @@ fn overview_cards(metrics: &Metrics) -> String {
     [
         card("總成本", &format!("${}", format_decimal(metrics.cost))),
         card("請求數", &format_u64(metrics.requests)),
-        card("總 Token", &format_u64(metrics.total_tokens)),
+        token_card("總 Token", metrics.total_tokens),
         card(
             "失敗率",
             &format!("{}%", format_decimal(metrics.failure_rate_percent)),
@@ -169,6 +239,14 @@ fn card(label: &str, value: &str) -> String {
         r#"<article class="metric"><span class="metric-label">{}</span><strong class="metric-value">{}</strong></article>"#,
         escape_html(label),
         escape_html(value)
+    )
+}
+
+fn token_card(label: &str, value: u64) -> String {
+    format!(
+        r#"<article class="metric metric-tokens"><span class="metric-label">{}</span><strong class="metric-value">{}</strong></article>"#,
+        escape_html(label),
+        format_token_value(value)
     )
 }
 
@@ -379,11 +457,11 @@ fn slow_panel(report: &Report) -> String {
                 row.request_id, row.key_alias, row.user, row.model
             );
             format!(
-                r#"<tr data-search="{search}"><td data-value="{rank}">{rank}</td><td data-value="{request_id}">{masked_request_id}</td><td>{start}</td><td>{alias}</td>{user}<td>{model}</td><td>{status}</td><td data-value="{cost}">${formatted_cost}</td><td data-value="{latency}">{formatted_latency}</td><td data-value="{ttft}">{formatted_ttft}</td></tr>"#,
+                r#"<tr data-search="{search}"><td data-value="{rank}">{rank}</td><td class="request-id-cell" data-value="{request_id}" data-copy-request-id="{request_id}" title="雙擊複製完整 Request ID">{short_request_id}</td><td>{start}</td><td>{alias}</td>{user}<td>{model}</td><td>{status}</td><td data-value="{cost}">${formatted_cost}</td><td data-value="{latency}">{formatted_latency}</td><td data-value="{ttft}">{formatted_ttft}</td></tr>"#,
                 search = escape_html(&search.to_lowercase()),
                 rank = row.rank,
                 request_id = escape_html(&row.request_id),
-                masked_request_id = escape_html(&mask_request_id(&row.request_id)),
+                short_request_id = escape_html(&shorten_request_id(&row.request_id)),
                 start = row.start_time.to_rfc3339(),
                 alias = escape_html(&row.key_alias),
                 user = user_cell(&row.user, None),
@@ -428,7 +506,7 @@ fn metrics_cells(metrics: &Metrics) -> String {
         formatted_cost = format_decimal(metrics.cost),
         requests = metrics.requests,
         tokens = metrics.total_tokens,
-        formatted_tokens = format_u64(metrics.total_tokens),
+        formatted_tokens = format_token_value(metrics.total_tokens),
         failure = metrics.failure_rate_percent,
         formatted_failure = format_decimal(metrics.failure_rate_percent),
         latency = metrics.p95_latency_ms,
@@ -440,6 +518,21 @@ fn metrics_cells(metrics: &Metrics) -> String {
         retries = metrics.retries,
         peak = metrics.peak_concurrency
     )
+}
+
+fn format_token_value(value: u64) -> String {
+    let formatted = format_u64(value);
+    if value > TOKEN_DANGER_THRESHOLD {
+        format!(
+            r#"<span class="token-badge is-danger" title="超過 200M Tokens">{formatted}</span>"#
+        )
+    } else if value > TOKEN_WARNING_THRESHOLD {
+        format!(
+            r#"<span class="token-badge is-warning" title="超過 100M Tokens">{formatted}</span>"#
+        )
+    } else {
+        formatted
+    }
 }
 
 fn format_decimal(value: Decimal) -> String {
@@ -461,18 +554,14 @@ fn format_u64(value: u64) -> String {
     formatted
 }
 
-fn mask_request_id(value: &str) -> String {
-    let length = value.chars().count();
-    if length == 0 {
-        return String::new();
+fn shorten_request_id(value: &str) -> String {
+    const VISIBLE_CHARACTERS: usize = 8;
+
+    if value.chars().count() <= VISIBLE_CHARACTERS {
+        return value.to_owned();
     }
-    let visible = if length > 8 {
-        8
-    } else {
-        length.saturating_div(2).max(1)
-    };
-    let prefix = value.chars().take(visible).collect::<String>();
-    format!("{prefix}{}", "•".repeat(length - visible))
+    let prefix = value.chars().take(VISIBLE_CHARACTERS).collect::<String>();
+    format!("{prefix}…")
 }
 
 fn user_cell(value: &str, data_value: Option<&str>) -> String {
@@ -630,6 +719,9 @@ mod tests {
         assert!(html.contains("<script>"));
         assert!(html.contains("role=\"tablist\""));
         assert!(!html.contains("src=\"http"));
+        assert!(html.contains("<h1>LiteLLM 每日脈動</h1>"));
+        assert!(html.contains(r#"rel="icon" type="image/png" href="data:image/png;base64,"#));
+        assert!(html.contains("data:image/webp;base64,"));
         assert!(html.contains(r#"href="https://www.facebook.com/will.fans/""#));
         assert!(html.contains(r#"href="https://github.com/doggy8088/litellm-reporter""#));
     }
@@ -664,6 +756,29 @@ mod tests {
     }
 
     #[test]
+    fn token_badges_use_strict_warning_and_danger_boundaries() {
+        assert_eq!(format_token_value(100_000_000), "100,000,000");
+
+        let warning = format_token_value(100_000_001);
+        assert!(warning.contains(r#"class="token-badge is-warning""#));
+        assert!(warning.contains("100,000,001"));
+
+        let warning_boundary = format_token_value(200_000_000);
+        assert!(warning_boundary.contains(r#"class="token-badge is-warning""#));
+        assert!(!warning_boundary.contains("is-danger"));
+
+        let danger = format_token_value(200_000_001);
+        assert!(danger.contains(r#"class="token-badge is-danger""#));
+        assert!(danger.contains("200,000,001"));
+
+        let cells = metrics_cells(&Metrics {
+            total_tokens: 200_000_001,
+            ..Metrics::default()
+        });
+        assert!(cells.contains(r#"data-value="200000001"><span class="token-badge is-danger""#));
+    }
+
+    #[test]
     fn latency_status_uses_warning_and_breach_boundaries() {
         let compliant = latency_slo_card("P95 延遲", 59_999, 120_000, "ms");
         assert!(compliant.contains(r#"class="status">符合"#));
@@ -677,9 +792,9 @@ mod tests {
     }
 
     #[test]
-    fn masks_request_ids_and_labels_the_default_user() {
-        assert_eq!(mask_request_id("req-1234567890"), "req-1234••••••");
-        assert_eq!(mask_request_id("req-e2e"), "req••••");
+    fn shortens_request_ids_and_labels_the_default_user() {
+        assert_eq!(shorten_request_id("req-1234567890"), "req-1234…");
+        assert_eq!(shorten_request_id("req-e2e"), "req-e2e");
         assert_eq!(
             user_cell(DEFAULT_USER_ID, Some(DEFAULT_USER_ID)),
             r#"<td data-value="default_user_id" title="default_user_id">預設</td>"#
