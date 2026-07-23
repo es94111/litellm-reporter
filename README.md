@@ -4,7 +4,7 @@
 
 **工具不會輸出 API Key、Authorization Header、Prompt、Response、完整 Metadata 或原始 API 回應。**
 
-目前版本：`0.1.0`
+目前版本：`0.1.2`
 
 授權：[MIT](LICENSE)
 

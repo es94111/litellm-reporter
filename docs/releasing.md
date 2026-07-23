@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | `ci.yml` | main push、Pull Request | Rust、覆蓋率、MSRV 與 npm 品質閘門 |
 | `release.yml` | `v*.*.*` tag 或手動指定既有 tag | 建置六個 target、checksum 與 GitHub Release |
-| `npm-publish.yml` | GitHub Release published | 驗證資產後發布 npm provenance 套件 |
+| `npm-publish.yml` | GitHub Release published，或手動指定既有 tag | 驗證資產後發布 npm provenance 套件 |
 
 **不得先發佈 npm 再補 GitHub Release 資產。** `postinstall` 需要相同版本的 archive 與 `.sha256` 已可下載。
 
@@ -106,7 +106,15 @@ litellm-reporter-x86_64-pc-windows-msvc.zip.sha256
 
 ## npm 發佈
 
-GitHub Release 成功發布後會觸發 `npm-publish.yml`。工作流程會：
+由使用者 token 發布 GitHub Release 時，`release.published` 會觸發
+`npm-publish.yml`。若 Release 是由 `GITHUB_TOKEN` 建立，GitHub 的遞迴
+防護不會產生後續 workflow run，必須手動指定已發布的 tag：
+
+```sh
+gh workflow run npm-publish.yml --ref v0.1.2 -f tag=v0.1.2
+```
+
+工作流程會：
 
 1. 依 Release tag checkout。
 2. 驗證 package 與 lock 版本。

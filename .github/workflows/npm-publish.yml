@@ -58,5 +58,3 @@ jobs:
           LITELLM_REPORTER_RELEASE_ASSET_RETRY_DELAY_MS: 10000
       - name: Publish to npm
         run: npm publish --ignore-scripts --provenance --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
