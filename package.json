@@ -1,0 +1,46 @@
+{
+  "name": "litellm-reporter",
+  "version": "0.1.0",
+  "description": "Cross-platform LiteLLM spend report generator",
+  "bin": {
+    "litellm-reporter": "npm/cli.cjs"
+  },
+  "scripts": {
+    "postinstall": "node npm/postinstall.cjs",
+    "test": "node --test tests/*.test.cjs",
+    "prepublishOnly": "npm test && npm pack --dry-run && node npm/prepublish-check.cjs"
+  },
+  "files": [
+    "npm/cli.cjs",
+    "npm/postinstall.cjs",
+    "npm/prepublish-check.cjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/doggy8088/litellm-reporter.git"
+  },
+  "keywords": [
+    "rust",
+    "cli",
+    "litellm",
+    "reporting",
+    "csv",
+    "html"
+  ],
+  "author": "Will 保哥 <doggy.huang@gmail.com>",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "os": [
+    "darwin",
+    "linux",
+    "win32"
+  ],
+  "cpu": [
+    "x64",
+    "arm64"
+  ]
+}
