@@ -3,6 +3,15 @@ name: Publish npm
 on:
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing v-prefixed GitHub Release tag to publish
+        required: true
+        type: string
+
+env:
+  RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.release.tag_name }}
 
 permissions:
   contents: read
@@ -15,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ github.event.release.tag_name }}
+          ref: ${{ env.RELEASE_TAG }}
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
@@ -28,7 +37,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version="${{ github.event.release.tag_name }}"
+          version="$RELEASE_TAG"
           version="${version#v}"
           package_version="$(node -p "require('./package.json').version")"
           lock_version="$(node -p "require('./package-lock.json').version")"

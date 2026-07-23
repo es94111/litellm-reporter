@@ -4,6 +4,14 @@
 
 * * *
 
+## 尚未發布
+
+### 修正
+
+- npm 發布工作流程加入既有 Release tag 的手動觸發入口，避免由 `GITHUB_TOKEN` 建立 Release 時，後續 `release` 事件因 GitHub 防止遞迴執行規則而無法啟動 npm provenance 發布。
+
+* * *
+
 ## 0.1.1 - 2026-07-23
 
 ### 改善
