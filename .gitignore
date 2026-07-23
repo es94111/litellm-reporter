@@ -1,0 +1,7 @@
+/target/
+/node_modules/
+/npm/litellm-reporter-bin/
+*.tgz
+lcov.info
+.DS_Store
+
