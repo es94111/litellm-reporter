@@ -1,0 +1,168 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing v-prefixed release tag to build
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+
+jobs:
+  validate:
+    name: Validate release version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - id: version
+        name: Match tag, Cargo and npm versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "Release tag must be a v-prefixed semantic version: $RELEASE_TAG" >&2
+            exit 1
+          fi
+
+          version="${RELEASE_TAG#v}"
+          cargo_version="$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "litellm-reporter") | .version')"
+          npm_version="$(node -p "require('./package.json').version")"
+          lock_version="$(node -p "require('./package-lock.json').version")"
+
+          if [[ "$version" != "$cargo_version" || "$version" != "$npm_version" || "$version" != "$lock_version" ]]; then
+            echo "Version mismatch: tag=$version cargo=$cargo_version npm=$npm_version lock=$lock_version" >&2
+            exit 1
+          fi
+
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: validate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-15
+            ext: tar.xz
+          - target: x86_64-apple-darwin
+            os: macos-15-intel
+            ext: tar.xz
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-latest
+            ext: tar.xz
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+            ext: tar.xz
+          - target: aarch64-pc-windows-msvc
+            os: windows-latest
+            ext: zip
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            ext: zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Install cross
+        if: runner.os == 'Linux'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cross
+      - name: Build Linux musl binary
+        if: runner.os == 'Linux'
+        run: cross build --release --locked --target ${{ matrix.target }}
+      - name: Build native binary
+        if: runner.os != 'Linux'
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Package Unix binary
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary="target/${{ matrix.target }}/release/litellm-reporter"
+          test -f "$binary"
+          mkdir -p dist
+          archive="dist/litellm-reporter-${{ matrix.target }}.${{ matrix.ext }}"
+          tar -cJf "$archive" -C "$(dirname "$binary")" "$(basename "$binary")"
+          hash="$(openssl dgst -sha256 "$archive" | awk '{print $NF}')"
+          printf '%s  %s\n' "$hash" "$(basename "$archive")" > "$archive.sha256"
+      - name: Package Windows binary
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $binary = "target/${{ matrix.target }}/release/litellm-reporter.exe"
+          if (!(Test-Path $binary -PathType Leaf)) {
+            throw "Missing built binary: $binary"
+          }
+
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $archive = "dist/litellm-reporter-${{ matrix.target }}.${{ matrix.ext }}"
+          Compress-Archive -Path $binary -DestinationPath $archive -Force
+          $hash = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $(Split-Path $archive -Leaf)" | Out-File "$archive.sha256" -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: litellm-reporter-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release assets
+    needs: [validate, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Verify complete release asset set
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected=(
+            aarch64-apple-darwin.tar.xz
+            x86_64-apple-darwin.tar.xz
+            aarch64-unknown-linux-musl.tar.xz
+            x86_64-unknown-linux-musl.tar.xz
+            aarch64-pc-windows-msvc.zip
+            x86_64-pc-windows-msvc.zip
+          )
+          for suffix in "${expected[@]}"; do
+            test -f "artifacts/litellm-reporter-$suffix"
+            test -f "artifacts/litellm-reporter-$suffix.sha256"
+          done
+          test "$(find artifacts -maxdepth 1 -type f | wc -l | tr -d ' ')" = 12
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" artifacts/* --clobber
+          else
+            gh release create "$RELEASE_TAG" artifacts/* --verify-tag --generate-notes
+          fi

@@ -1,0 +1,53 @@
+name: Publish npm
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    name: Publish with npm provenance
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.release.tag_name }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Update npm for trusted publishing support
+        run: npm install --global npm@latest
+      - name: Validate release version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${{ github.event.release.tag_name }}"
+          version="${version#v}"
+          package_version="$(node -p "require('./package.json').version")"
+          lock_version="$(node -p "require('./package-lock.json').version")"
+          if [[ "$version" != "$package_version" || "$version" != "$lock_version" ]]; then
+            echo "Version mismatch: release=$version package=$package_version lock=$lock_version" >&2
+            exit 1
+          fi
+      - name: Install package metadata
+        run: npm ci --ignore-scripts
+      - name: Test npm wrapper
+        run: npm test
+      - name: Inspect npm package contents
+        run: npm pack --dry-run
+      - name: Verify all GitHub Release assets
+        run: node npm/prepublish-check.cjs
+        env:
+          LITELLM_REPORTER_RELEASE_ASSET_RETRIES: 12
+          LITELLM_REPORTER_RELEASE_ASSET_RETRY_DELAY_MS: 10000
+      - name: Publish to npm
+        run: npm publish --ignore-scripts --provenance --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    name: Rust and npm quality gates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+      - name: Lint all Rust targets
+        run: cargo clippy --all-targets --all-features -- -D warnings
+      - name: Run Rust tests
+        run: cargo test --all-features
+      - name: Enforce line coverage
+        run: cargo llvm-cov --all-features --fail-under-lines 80
+      - name: Install npm package metadata
+        run: npm ci --ignore-scripts
+      - name: Run npm tests
+        run: npm test
+      - name: Inspect npm package contents
+        run: npm pack --dry-run
+
+  msrv:
+    name: Minimum Rust 1.85
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.85.0
+      - name: Check locked dependency graph
+        run: cargo check --locked --all-features
