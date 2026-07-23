@@ -27,7 +27,16 @@ impl SloConfig {
     ///
     /// 內建 JSON 無法解析時回傳錯誤。
     pub fn built_in() -> Result<Self, HtmlReportError> {
-        serde_json::from_str(DEFAULT_SLO).map_err(HtmlReportError::Slo)
+        Self::from_json(DEFAULT_SLO)
+    }
+
+    /// 解析自訂 SLO JSON。
+    ///
+    /// # Errors
+    ///
+    /// JSON 格式或欄位無效時回傳錯誤。
+    pub fn from_json(source: &str) -> Result<Self, HtmlReportError> {
+        serde_json::from_str(source).map_err(HtmlReportError::Slo)
     }
 }
 

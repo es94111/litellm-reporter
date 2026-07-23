@@ -1,6 +1,7 @@
 //! `litellm-reporter` 的可重用核心。
 
 pub mod api;
+pub mod cli;
 pub mod csv_report;
 pub mod html_report;
 pub mod identity;
