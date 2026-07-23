@@ -1,10 +1,238 @@
 # LiteLLM Reporter
 
-`litellm-reporter` 是以 Rust 實作的跨平臺 LiteLLM Spend Log 報表工具。
+`litellm-reporter` 是以 Rust 重新開發的跨平臺 LiteLLM Spend Log 報表工具。它會從 LiteLLM 管理 API 擷取一致的單日快照，產生五份 CSV 與一份不依賴外部資源的互動式 HTML 報表。
+
+**工具不會輸出 API Key、Authorization Header、Prompt、Response、完整 Metadata 或原始 API 回應。**
 
 目前版本：`0.1.0`
 
 作者：Will 保哥 <doggy.huang@gmail.com>
 
-授權：MIT
+授權：[MIT](LICENSE)
 
+* * *
+
+## 支援範圍
+
+| 作業系統 | CPU | Rust target | npm Release 資產 |
+| --- | --- | --- | --- |
+| macOS | Apple Silicon | `aarch64-apple-darwin` | `.tar.xz` |
+| macOS | Intel x64 | `x86_64-apple-darwin` | `.tar.xz` |
+| Linux musl | ARM64 | `aarch64-unknown-linux-musl` | `.tar.xz` |
+| Linux musl | x64 | `x86_64-unknown-linux-musl` | `.tar.xz` |
+| Windows | ARM64 | `aarch64-pc-windows-msvc` | `.zip` |
+| Windows | x64 | `x86_64-pc-windows-msvc` | `.zip` |
+
+需求：
+
+- LiteLLM `v1.92.0` 以上。
+- Proxy Admin、Proxy Admin Viewer，或同時具備 Spend Log 與 Key List 讀取權限的 API Key。
+- 從原始碼建置時需要 Rust `1.85` 以上。
+- npm 安裝時需要 Node.js `18` 以上。
+
+本工具只使用 `/spend/logs/v2` 與 `/key/list`，不會改用已棄用且沒有分頁的 `/spend/logs`。
+
+* * *
+
+## 安裝
+
+全域安裝：
+
+```sh
+npm install --global litellm-reporter
+```
+
+直接執行：
+
+```sh
+npx litellm-reporter generate --day yesterday
+```
+
+npm 的 `postinstall` 會從 `doggy8088/litellm-reporter` GitHub Release 下載目前版本與平臺對應的原生執行檔。安裝器會先下載同名 `.sha256`，驗證成功後才解壓及安裝；Release 缺少資產或 checksum 不符時會中止。
+
+從原始碼建置：
+
+```sh
+git clone https://github.com/doggy8088/litellm-reporter.git
+cd litellm-reporter
+cargo build --release --locked
+./target/release/litellm-reporter --version
+```
+
+* * *
+
+## 快速開始
+
+```sh
+export LITELLM_REPORTER_BASE_URL='https://litellm.example.com'
+export LITELLM_REPORTER_API_KEY='<管理讀取金鑰>'
+
+litellm-reporter generate \
+  --day yesterday \
+  --timezone Asia/Taipei \
+  --output-dir ./reports
+```
+
+成功時會回報納入的記錄數、輸出檔案數與目錄，不會回顯 API Key。
+
+若不希望把金鑰放在執行程序的環境變數，可透過標準輸入傳入：
+
+```sh
+printf '%s' "$LITELLM_ADMIN_KEY" \
+  | litellm-reporter generate \
+      --api-key-stdin \
+      --base-url 'https://litellm.example.com' \
+      --day yesterday
+```
+
+`--api-key-stdin` 與 `LITELLM_REPORTER_API_KEY` 不可同時使用。CLI 刻意不提供 `--api-key`，避免明文金鑰進入程序參數與 Shell 歷史。
+
+* * *
+
+## CLI
+
+```text
+litellm-reporter generate [OPTIONS]
+```
+
+| 參數 | 預設值 | 說明 |
+| --- | --- | --- |
+| `--day YYYY-MM-DD\|today\|yesterday` | `today` | 依指定時區選取本地日 |
+| `--timezone IANA_TIMEZONE` | `Asia/Taipei` | 例如 `Asia/Taipei`、`America/New_York` |
+| `--output-dir PATH` | `./reports/litellm-spend` | 報表輸出目錄 |
+| `--format all\|csv\|html` | `all` | 產生全部、僅 CSV 或僅 HTML |
+| `--base-url URL` | 環境變數 | 也可使用 `LITELLM_REPORTER_BASE_URL` |
+| `--api-key-stdin` | 關閉 | 從標準輸入讀取 API Key |
+| `--identity-enrichment best-effort\|required\|off` | `best-effort` | 控制 `/key/list` 身分補強 |
+| `--exclude-user-id VALUE` | 無 | 依完整 User ID 排除，可重複 |
+| `--exclude-key-alias VALUE` | 無 | 依完整 Key Alias 排除，可重複 |
+| `--slo-config PATH` | 內建門檻 | 讀取自訂 SLO JSON |
+
+身分補強策略：
+
+| 模式 | 行為 |
+| --- | --- |
+| `best-effort` | Key List 失敗時顯示警告，仍使用 Spend Log 既有欄位產生報表 |
+| `required` | Key List 失敗時中止，適合要求完整身分資料的流程 |
+| `off` | 不呼叫 Key List，只使用 Spend Log |
+
+`/key/list` 會分別讀取 active 與 deleted Key。相同 Key Hash 同時出現時以 active 資料優先；Spend Log 已有欄位又優先於 Key List 補值。
+
+* * *
+
+## 日期與一致性
+
+指定日期會先依 IANA 時區計算本地日，再轉成 UTC 左閉右開區間：
+
+```text
+start_utc <= startTime < end_utc
+```
+
+因此夏令時間切換日可能是 23 或 25 小時，不能假設每個報表日固定為 24 小時。即使 LiteLLM 的 `end_date` 是包含式，Client 仍會在正規化後套用上述區間，避免把次日零點納入。
+
+Spend Log 每頁最多讀取 100 筆，並驗證：
+
+- `total`、`page`、`page_size` 與 `total_pages`。
+- 累計筆數與 Request ID 唯一性。
+- `request_id`、`startTime`、`endTime`、`spend` 與 `total_tokens` 等必要欄位。
+- 完整快照連續讀取兩次後內容一致。
+
+HTTP 429、5xx 與傳輸錯誤會有限次重試。若分頁期間資料持續改變，三輪快照仍不一致便中止，不會產生看似完整但實際混合不同時間點的報表。
+
+* * *
+
+## 輸出
+
+`--format all` 會產生：
+
+| 檔案 | 內容 |
+| --- | --- |
+| `overview.csv` | 日期、UTC 邊界與全站總覽 |
+| `virtual_keys.csv` | Virtual Key、使用者、Team、Organization 與用量排行 |
+| `users.csv` | 使用者用量排行 |
+| `models.csv` | 模型與 Provider 用量排行 |
+| `slow_requests.csv` | 最慢 100 筆請求 |
+| `report.html` | 自包含的總覽、SLO 與可篩選排序資料表 |
+
+核心指標包括：
+
+- 請求成功數、失敗數與失敗率。
+- Decimal 成本與 Prompt、Completion、總 Token。
+- 平均、P50、P95、P99、最大延遲。
+- P50、P95 TTFT。
+- Cache Hit 數量與比例。
+- 重試次數。
+- 平均與 P95 LiteLLM overhead。
+- 依請求開始與結束時間計算的尖峰並行數。
+
+百分位數採最近順位法。排行先依成本由高至低、再依請求數由高至低，最後以穩定字串鍵決定順序。所有成本運算使用 Decimal，避免二進位浮點累加誤差。
+
+HTML 的 CSS、JavaScript、圖示語意與預設 SLO 都編譯進原生執行檔，不會載入 CDN 或遠端資源。CSV 文字若以 `=`、`+`、`-`、`@`、Tab 或 CR 開頭，會加上單引號以降低試算表公式注入風險。
+
+Unix 輸出目錄會設為 `0700`，輸出檔案設為 `0600`。所有支援平臺都先寫入暫存檔並同步，再以原子替換提交。
+
+* * *
+
+## SLO 設定
+
+內建門檻：
+
+```json
+{
+  "p95_latency_ms": 10000,
+  "p95_ttft_ms": 3000,
+  "failure_rate_percent": "5",
+  "p95_litellm_overhead_ms": 500
+}
+```
+
+可複製 [`docs/slo-config.example.json`](docs/slo-config.example.json) 後調整：
+
+```sh
+litellm-reporter generate \
+  --day yesterday \
+  --slo-config ./slo-config.json
+```
+
+四個欄位都必須存在且型別正確。SLO 只影響 HTML 狀態顯示，不會篩除或修改原始彙總。
+
+* * *
+
+## 安全與隱私
+
+- API Key 只用於目前程序的 Authorization Header，內部以秘密字串保存，除錯輸出固定遮蔽。
+- API 錯誤不會附帶原始回應 Body，避免伺服器回應中的敏感資料進入終端機或 CI 記錄。
+- Key Hash 只用於記憶體內身分關聯，不會序列化到 CSV 或 HTML。
+- 報表包含 Alias、User ID、Email、Team、Organization 與 Request ID，仍可能屬於內部或個人資料；應依組織規範保存與傳送。
+- 排除規則在彙總前套用，且只做完整字串比對。
+
+安全問題與通報方式請參閱 [SECURITY.md](SECURITY.md)。
+
+* * *
+
+## 限制
+
+本專案不包含：
+
+- PostgreSQL 直連。
+- Azure Blob 上傳。
+- Caddy 設定。
+- Discord 通知。
+- LiteLLM 設定或金鑰的建立、更新、撤銷。
+
+它是唯讀報表工具，不會修改 LiteLLM 伺服器狀態。
+
+* * *
+
+## 開發
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --all-targets --all-features -- -D warnings
+cargo test --all-features
+cargo llvm-cov --all-features --fail-under-lines 80
+npm test
+npm pack --dry-run
+```
+
+架構與資料邊界請參閱 [docs/architecture.md](docs/architecture.md)，發佈程序請參閱 [docs/releasing.md](docs/releasing.md)，貢獻規則請參閱 [CONTRIBUTING.md](CONTRIBUTING.md)。
