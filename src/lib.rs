@@ -2,6 +2,7 @@
 
 pub mod api;
 pub mod csv_report;
+pub mod html_report;
 pub mod identity;
 pub mod report;
 
