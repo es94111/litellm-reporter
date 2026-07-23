@@ -177,8 +177,8 @@ Unix 輸出目錄會設為 `0700`，輸出檔案設為 `0600`。所有支援平�
 
 ```json
 {
-  "p95_latency_ms": 10000,
-  "p95_ttft_ms": 3000,
+  "p95_latency_ms": 120000,
+  "p95_ttft_ms": 120000,
   "failure_rate_percent": "5",
   "p95_litellm_overhead_ms": 500
 }
@@ -192,7 +192,7 @@ litellm-reporter generate \
   --slo-config ./slo-config.json
 ```
 
-四個欄位都必須存在且型別正確。SLO 只影響 HTML 狀態顯示，不會篩除或修改原始彙總。
+四個欄位都必須存在且型別正確。P95 延遲與 P95 TTFT 從 60,000 ms 起顯示警告，達到各自設定的門檻時顯示超標；內建超標門檻皆為 120,000 ms。SLO 只影響 HTML 狀態顯示，不會篩除或修改原始彙總。
 
 * * *
 

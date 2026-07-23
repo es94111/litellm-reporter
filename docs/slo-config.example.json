@@ -1,6 +1,6 @@
 {
-  "p95_latency_ms": 10000,
-  "p95_ttft_ms": 3000,
+  "p95_latency_ms": 120000,
+  "p95_ttft_ms": 120000,
   "failure_rate_percent": "5",
   "p95_litellm_overhead_ms": 500
 }

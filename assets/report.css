@@ -105,6 +105,11 @@ h2 {
   font-size: 0.82rem;
 }
 
+.meta span,
+.footer span {
+  overflow-wrap: anywhere;
+}
+
 .overview-grid {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
@@ -175,12 +180,24 @@ h2 {
   color: var(--danger);
 }
 
+.status.is-warning {
+  background: #fff1cc;
+  color: #8a5200;
+}
+
 .toolbar {
   display: flex;
+  flex-wrap: wrap;
   gap: 12px;
   align-items: center;
   justify-content: space-between;
   margin: 26px 0 12px;
+}
+
+.toolbar > label {
+  width: 360px;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .tabs {
@@ -220,7 +237,8 @@ h2 {
 }
 
 .filter {
-  width: min(280px, 100%);
+  width: 100%;
+  min-width: 0;
   min-height: 42px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -231,6 +249,7 @@ h2 {
 
 .filter::placeholder {
   color: #71807b;
+  font-size: 0.78rem;
 }
 
 .panel[hidden] {
@@ -315,10 +334,16 @@ tbody tr:last-child td {
 
 .footer {
   display: flex;
+  gap: 16px;
   justify-content: space-between;
   margin-top: 22px;
   color: var(--ink-muted);
   font-size: 0.76rem;
+}
+
+.footer a {
+  color: inherit;
+  text-underline-offset: 2px;
 }
 
 @media (max-width: 1050px) {

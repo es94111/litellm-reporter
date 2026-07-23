@@ -1,6 +1,6 @@
 //! 自包含 HTML 報表。
 
-use rust_decimal::Decimal;
+use rust_decimal::{Decimal, RoundingStrategy};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -9,6 +9,8 @@ use crate::report::{Metrics, Report};
 const REPORT_CSS: &str = include_str!("../assets/report.css");
 const REPORT_JS: &str = include_str!("../assets/report.js");
 const DEFAULT_SLO: &str = include_str!("../assets/default-slo.json");
+const DEFAULT_USER_ID: &str = "default_user_id";
+const LATENCY_WARNING_MS: u64 = 60_000;
 
 /// 報表使用的 SLO 門檻。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -86,7 +88,6 @@ pub fn render_html(report: &Report, slo: &SloConfig) -> Result<String, HtmlRepor
     <p class="meta">
       <span>報表日期 {day} · {timezone}</span>
       <span>UTC {start_utc} 至 {end_utc}</span>
-      <span>產生時間 {generated_at}</span>
     </p>
   </header>
 
@@ -117,8 +118,8 @@ pub fn render_html(report: &Report, slo: &SloConfig) -> Result<String, HtmlRepor
   {slow_panel}
 
   <footer class="footer">
-    <span>由 litellm-reporter {version} 產生</span>
-    <span>本檔案不含 API Key、Prompt、Response 或完整 Metadata</span>
+    <span>本工具由 <a href="https://www.facebook.com/will.fans/">Will 保哥的技術交流中心</a> 設計與製作 | <a href="https://github.com/doggy8088/litellm-reporter">litellm-reporter</a> {version}</span>
+    <span>產生時間 {generated_at}</span>
   </footer>
 </main>
 <script id="report-data" type="application/json">{data}</script>
@@ -147,11 +148,17 @@ pub fn render_html(report: &Report, slo: &SloConfig) -> Result<String, HtmlRepor
 
 fn overview_cards(metrics: &Metrics) -> String {
     [
-        card("總成本", &format!("${}", metrics.cost)),
-        card("請求數", &metrics.requests.to_string()),
-        card("總 Token", &metrics.total_tokens.to_string()),
-        card("失敗率", &format!("{}%", metrics.failure_rate_percent)),
-        card("P95 延遲", &format!("{} ms", metrics.p95_latency_ms)),
+        card("總成本", &format!("${}", format_decimal(metrics.cost))),
+        card("請求數", &format_u64(metrics.requests)),
+        card("總 Token", &format_u64(metrics.total_tokens)),
+        card(
+            "失敗率",
+            &format!("{}%", format_decimal(metrics.failure_rate_percent)),
+        ),
+        card(
+            "P95 延遲",
+            &format!("{} ms", format_u64(metrics.p95_latency_ms)),
+        ),
         card("尖峰並行", &metrics.peak_concurrency.to_string()),
     ]
     .join("")
@@ -167,8 +174,8 @@ fn card(label: &str, value: &str) -> String {
 
 fn slo_cards(metrics: &Metrics, slo: &SloConfig) -> String {
     [
-        slo_card("P95 延遲", metrics.p95_latency_ms, slo.p95_latency_ms, "ms"),
-        slo_card(
+        latency_slo_card("P95 延遲", metrics.p95_latency_ms, slo.p95_latency_ms, "ms"),
+        latency_slo_card(
             "P95 TTFT",
             metrics.p95_ttft_ms.unwrap_or_default(),
             slo.p95_ttft_ms,
@@ -189,6 +196,26 @@ fn slo_cards(metrics: &Metrics, slo: &SloConfig) -> String {
     .join("")
 }
 
+fn latency_slo_card(label: &str, actual: u64, target: u64, unit: &str) -> String {
+    let (status, class) = if actual >= target {
+        ("超標", "status is-breach")
+    } else if actual >= LATENCY_WARNING_MS {
+        ("警告", "status is-warning")
+    } else {
+        ("符合", "status")
+    };
+    format!(
+        r#"<article class="slo"><span><span class="slo-label">{}</span><strong>{} {} / {} {}</strong></span><span class="{}">{}</span></article>"#,
+        escape_html(label),
+        format_u64(actual),
+        escape_html(unit),
+        format_u64(target),
+        escape_html(unit),
+        class,
+        status
+    )
+}
+
 fn slo_card(label: &str, actual: u64, target: u64, unit: &str) -> String {
     let breached = actual > target;
     let status = if breached { "超標" } else { "符合" };
@@ -200,9 +227,9 @@ fn slo_card(label: &str, actual: u64, target: u64, unit: &str) -> String {
     format!(
         r#"<article class="slo"><span><span class="slo-label">{}</span><strong>{} {} / {} {}</strong></span><span class="{}">{}</span></article>"#,
         escape_html(label),
-        actual,
+        format_u64(actual),
         escape_html(unit),
-        target,
+        format_u64(target),
         escape_html(unit),
         class,
         status
@@ -220,8 +247,8 @@ fn slo_decimal_card(label: &str, actual: Decimal, target: Decimal) -> String {
     format!(
         r#"<article class="slo"><span><span class="slo-label">{}</span><strong>{}% / {}%</strong></span><span class="{}">{}</span></article>"#,
         escape_html(label),
-        actual,
-        target,
+        format_decimal(actual),
+        format_decimal(target),
         class,
         status
     )
@@ -241,15 +268,16 @@ fn virtual_key_panel(report: &Report) -> String {
                 row.team_alias.as_deref().unwrap_or_default()
             );
             format!(
-                r#"<tr data-search="{search}"><td data-value="{rank}">{rank}</td><td data-value="{alias}">{alias}</td><td>{user}</td><td>{team}</td>{metrics}</tr>"#,
+                r#"<tr data-search="{search}"><td data-value="{rank}">{rank}</td><td data-value="{alias}">{alias}</td>{user}<td>{team}</td>{metrics}</tr>"#,
                 search = escape_html(&search.to_lowercase()),
                 rank = row.rank,
                 alias = escape_html(&row.key_alias),
-                user = escape_html(
+                user = user_cell(
                     row.user_email
                         .as_deref()
                         .or(row.user_id.as_deref())
-                        .unwrap_or("未識別")
+                        .unwrap_or("未識別"),
+                    None
                 ),
                 team = escape_html(
                     row.team_alias
@@ -286,11 +314,11 @@ fn user_panel(report: &Report) -> String {
                 row.user_id.as_deref().unwrap_or_default()
             );
             format!(
-                r#"<tr data-search="{search}"><td data-value="{rank}">{rank}</td><td data-value="{user}">{user}</td><td>{id}</td>{metrics}</tr>"#,
+                r#"<tr data-search="{search}"><td data-value="{rank}">{rank}</td>{user}{id}{metrics}</tr>"#,
                 search = escape_html(&search.to_lowercase()),
                 rank = row.rank,
-                user = escape_html(&row.user),
-                id = escape_html(row.user_id.as_deref().unwrap_or("")),
+                user = user_cell(&row.user, Some(&row.user)),
+                id = user_cell(row.user_id.as_deref().unwrap_or(""), None),
                 metrics = metrics_cells(&row.metrics)
             )
         })
@@ -351,18 +379,22 @@ fn slow_panel(report: &Report) -> String {
                 row.request_id, row.key_alias, row.user, row.model
             );
             format!(
-                r#"<tr data-search="{search}"><td data-value="{rank}">{rank}</td><td data-value="{request_id}">{request_id}</td><td>{start}</td><td>{alias}</td><td>{user}</td><td>{model}</td><td>{status}</td><td data-value="{cost}">${cost}</td><td data-value="{latency}">{latency}</td><td data-value="{ttft}">{ttft}</td></tr>"#,
+                r#"<tr data-search="{search}"><td data-value="{rank}">{rank}</td><td data-value="{request_id}">{masked_request_id}</td><td>{start}</td><td>{alias}</td>{user}<td>{model}</td><td>{status}</td><td data-value="{cost}">${formatted_cost}</td><td data-value="{latency}">{formatted_latency}</td><td data-value="{ttft}">{formatted_ttft}</td></tr>"#,
                 search = escape_html(&search.to_lowercase()),
                 rank = row.rank,
                 request_id = escape_html(&row.request_id),
+                masked_request_id = escape_html(&mask_request_id(&row.request_id)),
                 start = row.start_time.to_rfc3339(),
                 alias = escape_html(&row.key_alias),
-                user = escape_html(&row.user),
+                user = user_cell(&row.user, None),
                 model = escape_html(&row.model),
                 status = escape_html(&row.status),
                 cost = row.cost,
+                formatted_cost = format_decimal(row.cost),
                 latency = row.latency_ms,
-                ttft = row.ttft_ms.map(|value| value.to_string()).unwrap_or_default()
+                formatted_latency = format_u64(row.latency_ms),
+                ttft = row.ttft_ms.unwrap_or_default(),
+                formatted_ttft = row.ttft_ms.map(format_u64).unwrap_or_default()
             )
         })
         .collect::<String>();
@@ -391,17 +423,67 @@ fn slow_panel(report: &Report) -> String {
 
 fn metrics_cells(metrics: &Metrics) -> String {
     format!(
-        r#"<td data-value="{cost}">${cost}</td><td data-value="{requests}">{requests}</td><td data-value="{tokens}">{tokens}</td><td data-value="{failure}">{failure}%</td><td data-value="{latency}">{latency}</td><td data-value="{ttft}">{ttft}</td><td data-value="{cache}">{cache}%</td><td data-value="{retries}">{retries}</td><td data-value="{peak}">{peak}</td>"#,
+        r#"<td data-value="{cost}">${formatted_cost}</td><td data-value="{requests}">{requests}</td><td data-value="{tokens}">{formatted_tokens}</td><td data-value="{failure}">{formatted_failure}%</td><td data-value="{latency}">{formatted_latency}</td><td data-value="{ttft}">{formatted_ttft}</td><td data-value="{cache}">{formatted_cache}%</td><td data-value="{retries}">{retries}</td><td data-value="{peak}">{peak}</td>"#,
         cost = metrics.cost,
+        formatted_cost = format_decimal(metrics.cost),
         requests = metrics.requests,
         tokens = metrics.total_tokens,
+        formatted_tokens = format_u64(metrics.total_tokens),
         failure = metrics.failure_rate_percent,
+        formatted_failure = format_decimal(metrics.failure_rate_percent),
         latency = metrics.p95_latency_ms,
+        formatted_latency = format_u64(metrics.p95_latency_ms),
         ttft = metrics.p95_ttft_ms.unwrap_or_default(),
+        formatted_ttft = format_u64(metrics.p95_ttft_ms.unwrap_or_default()),
         cache = metrics.cache_hit_rate_percent,
+        formatted_cache = format_decimal(metrics.cache_hit_rate_percent),
         retries = metrics.retries,
         peak = metrics.peak_concurrency
     )
+}
+
+fn format_decimal(value: Decimal) -> String {
+    format!(
+        "{:.2}",
+        value.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero)
+    )
+}
+
+fn format_u64(value: u64) -> String {
+    let digits = value.to_string();
+    let mut formatted = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, character) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).rem_euclid(3) == 0 {
+            formatted.push(',');
+        }
+        formatted.push(character);
+    }
+    formatted
+}
+
+fn mask_request_id(value: &str) -> String {
+    let length = value.chars().count();
+    if length == 0 {
+        return String::new();
+    }
+    let visible = if length > 8 {
+        8
+    } else {
+        length.saturating_div(2).max(1)
+    };
+    let prefix = value.chars().take(visible).collect::<String>();
+    format!("{prefix}{}", "•".repeat(length - visible))
+}
+
+fn user_cell(value: &str, data_value: Option<&str>) -> String {
+    let data_attribute = data_value.map_or_else(String::new, |raw| {
+        format!(r#" data-value="{}""#, escape_html(raw))
+    });
+    if value == DEFAULT_USER_ID {
+        format!(r#"<td{data_attribute} title="{DEFAULT_USER_ID}">預設</td>"#)
+    } else {
+        format!("<td{data_attribute}>{}</td>", escape_html(value))
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -532,7 +614,8 @@ mod tests {
     #[test]
     fn built_in_slo_is_valid() {
         let slo = SloConfig::built_in().expect("valid built-in SLO");
-        assert_eq!(slo.p95_latency_ms, 10_000);
+        assert_eq!(slo.p95_latency_ms, 120_000);
+        assert_eq!(slo.p95_ttft_ms, 120_000);
         assert_eq!(slo.failure_rate_percent, Decimal::from(5));
     }
 
@@ -547,7 +630,76 @@ mod tests {
         assert!(html.contains("<script>"));
         assert!(html.contains("role=\"tablist\""));
         assert!(!html.contains("src=\"http"));
-        assert!(!html.contains("href=\"http"));
+        assert!(html.contains(r#"href="https://www.facebook.com/will.fans/""#));
+        assert!(html.contains(r#"href="https://github.com/doggy8088/litellm-reporter""#));
+    }
+
+    #[test]
+    fn formats_report_values_for_display_without_changing_sort_values() {
+        let metrics = Metrics {
+            requests: 1_234_567,
+            cost: Decimal::new(123_456, 3),
+            total_tokens: 9_876_543,
+            p95_latency_ms: 123_456,
+            p95_ttft_ms: Some(65_432),
+            failure_rate_percent: Decimal::new(12_345, 3),
+            cache_hit_rate_percent: Decimal::new(9_876, 2),
+            ..Metrics::default()
+        };
+
+        let overview = overview_cards(&metrics);
+        assert!(overview.contains("$123.46"));
+        assert!(overview.contains("1,234,567"));
+        assert!(overview.contains("9,876,543"));
+        assert!(overview.contains("12.35%"));
+        assert!(overview.contains("123,456 ms"));
+
+        let cells = metrics_cells(&metrics);
+        assert!(cells.contains(r#"data-value="123.456">$123.46"#));
+        assert!(cells.contains(r#"data-value="9876543">9,876,543"#));
+        assert!(cells.contains(r#"data-value="12.345">12.35%"#));
+        assert!(cells.contains(r#"data-value="123456">123,456"#));
+        assert!(cells.contains(r#"data-value="65432">65,432"#));
+        assert!(cells.contains(r#"data-value="98.76">98.76%"#));
+    }
+
+    #[test]
+    fn latency_status_uses_warning_and_breach_boundaries() {
+        let compliant = latency_slo_card("P95 延遲", 59_999, 120_000, "ms");
+        assert!(compliant.contains(r#"class="status">符合"#));
+
+        let warning = latency_slo_card("P95 延遲", 60_000, 120_000, "ms");
+        assert!(warning.contains(r#"class="status is-warning">警告"#));
+        assert!(warning.contains("60,000 ms / 120,000 ms"));
+
+        let breached = latency_slo_card("P95 延遲", 120_000, 120_000, "ms");
+        assert!(breached.contains(r#"class="status is-breach">超標"#));
+    }
+
+    #[test]
+    fn masks_request_ids_and_labels_the_default_user() {
+        assert_eq!(mask_request_id("req-1234567890"), "req-1234••••••");
+        assert_eq!(mask_request_id("req-e2e"), "req••••");
+        assert_eq!(
+            user_cell(DEFAULT_USER_ID, Some(DEFAULT_USER_ID)),
+            r#"<td data-value="default_user_id" title="default_user_id">預設</td>"#
+        );
+    }
+
+    #[test]
+    fn generated_time_only_appears_in_footer() {
+        let html = render_html(
+            &report("model-a"),
+            &SloConfig::built_in().expect("valid SLO"),
+        )
+        .expect("valid HTML");
+        let footer = html.find(r#"<footer class="footer">"#).expect("footer");
+        let generated_time = html
+            .find("產生時間 2026-07-23T17:00:00+00:00")
+            .expect("time");
+        assert!(generated_time > footer);
+        assert!(!html[..footer].contains("產生時間"));
+        assert!(!html.contains("本檔案不含 API Key、Prompt、Response 或完整 Metadata"));
     }
 
     #[test]
