@@ -47,6 +47,9 @@ pub struct SafeMetadata {
     pub key_alias: Option<String>,
     pub team_alias: Option<String>,
     pub user_email: Option<String>,
+    pub organization_alias: Option<String>,
+    pub key_deleted: Option<bool>,
+    pub selected: BTreeMap<String, String>,
     pub error_code: Option<String>,
     pub retry_count: u32,
     pub litellm_overhead_ms: Option<u64>,
@@ -122,7 +125,7 @@ pub enum ApiError {
     #[error("LiteLLM API 請求失敗")]
     Transport(#[source] reqwest::Error),
     #[error("LiteLLM API 回傳畸形 JSON")]
-    MalformedJson(#[source] reqwest::Error),
+    MalformedJson(#[source] serde_json::Error),
     #[error("LiteLLM Spend Log 契約不一致：{0}")]
     Contract(String),
     #[error("擷取期間 Spend Log 持續變動，無法建立一致快照")]
@@ -161,6 +164,7 @@ impl Default for ClientOptions {
 pub struct LiteLlmClient {
     http: reqwest::Client,
     spend_logs_url: Url,
+    key_list_url: Url,
     api_key: SecretString,
     options: ClientOptions,
 }
@@ -170,6 +174,7 @@ impl fmt::Debug for LiteLlmClient {
         formatter
             .debug_struct("LiteLlmClient")
             .field("spend_logs_url", &self.spend_logs_url)
+            .field("key_list_url", &self.key_list_url)
             .field("api_key", &"[REDACTED]")
             .field("options", &self.options)
             .finish_non_exhaustive()
@@ -192,6 +197,7 @@ impl LiteLlmClient {
         let spend_logs_url = base
             .join(SPEND_LOGS_PATH)
             .map_err(ApiError::InvalidBaseUrl)?;
+        let key_list_url = base.join("key/list").map_err(ApiError::InvalidBaseUrl)?;
         let http = reqwest::Client::builder()
             .timeout(options.timeout)
             .user_agent(concat!("litellm-reporter/", env!("CARGO_PKG_VERSION")))
@@ -201,6 +207,7 @@ impl LiteLlmClient {
         Ok(Self {
             http,
             spend_logs_url,
+            key_list_url,
             api_key: SecretString::new(api_key.into()),
             options,
         })
@@ -294,6 +301,26 @@ impl LiteLlmClient {
         let start_date = range.start.format("%Y-%m-%d %H:%M:%S").to_string();
         let end_date = range.end.format("%Y-%m-%d %H:%M:%S").to_string();
 
+        let query = [
+            ("start_date", start_date),
+            ("end_date", end_date),
+            ("page", page.to_string()),
+            ("page_size", self.options.page_size.to_string()),
+            ("sort_by", "startTime".into()),
+            ("sort_order", "asc".into()),
+        ];
+        let value = self
+            .authenticated_get_json(&self.spend_logs_url, &query)
+            .await?;
+        serde_json::from_value(value)
+            .map_err(|error| ApiError::Contract(format!("無法解析 Spend Log 分頁回應：{error}")))
+    }
+
+    pub(crate) async fn authenticated_get_json(
+        &self,
+        url: &Url,
+        query: &[(&str, String)],
+    ) -> Result<Value, ApiError> {
         for attempt in 0..self.options.request_attempts.max(1) {
             let mut authorization =
                 HeaderValue::from_str(&format!("Bearer {}", self.api_key.expose_secret()))
@@ -302,25 +329,16 @@ impl LiteLlmClient {
 
             let response = self
                 .http
-                .get(self.spend_logs_url.clone())
+                .get(url.clone())
                 .header(AUTHORIZATION, authorization)
-                .query(&[
-                    ("start_date", start_date.as_str()),
-                    ("end_date", end_date.as_str()),
-                    ("page", &page.to_string()),
-                    ("page_size", &self.options.page_size.to_string()),
-                    ("sort_by", "startTime"),
-                    ("sort_order", "asc"),
-                ])
+                .query(query)
                 .send()
                 .await;
 
             match response {
                 Ok(response) if response.status().is_success() => {
-                    return response
-                        .json::<SpendLogsEnvelope>()
-                        .await
-                        .map_err(ApiError::MalformedJson);
+                    let bytes = response.bytes().await.map_err(ApiError::Transport)?;
+                    return serde_json::from_slice(&bytes).map_err(ApiError::MalformedJson);
                 }
                 Ok(response) => {
                     let error = status_error(response.status().as_u16());
@@ -342,6 +360,14 @@ impl LiteLlmClient {
             }
         }
         unreachable!("request_attempts.max(1) 至少執行一次")
+    }
+
+    pub(crate) fn key_list_url(&self) -> &Url {
+        &self.key_list_url
+    }
+
+    pub(crate) fn page_size(&self) -> u32 {
+        self.options.page_size
     }
 
     async fn pause_before_retry(&self, attempt: u8) {
@@ -566,6 +592,9 @@ fn safe_metadata(value: Option<&Value>) -> SafeMetadata {
         key_alias: optional_string(object, "user_api_key_alias"),
         team_alias: optional_string(object, "user_api_key_team_alias"),
         user_email: optional_string(object, "user_api_key_user_email"),
+        organization_alias: optional_string(object, "user_api_key_org_alias"),
+        key_deleted: None,
+        selected: BTreeMap::new(),
         error_code,
         retry_count: optional_u64(object, "retry_count")
             .or_else(|| optional_u64(object, "num_retries"))

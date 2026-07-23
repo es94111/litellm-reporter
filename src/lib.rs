@@ -1,6 +1,7 @@
 //! `litellm-reporter` 的可重用核心。
 
 pub mod api;
+pub mod identity;
 
 /// 套件版本。
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
