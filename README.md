@@ -1,6 +1,6 @@
 # LiteLLM Reporter
 
-`litellm-reporter` 是以 Rust 重新開發的跨平臺 LiteLLM Spend Log 報表工具。它會從 LiteLLM 管理 API 擷取一致的單日快照，產生五份 CSV 與一份不依賴外部資源的互動式 HTML 報表。
+`litellm-reporter` 是以 Rust 重新開發的跨平臺 LiteLLM Spend Log 報表工具。它會從 LiteLLM 管理 API 擷取一致的單日或日期區間快照，產生五份 CSV 與一份不依賴外部資源的互動式 HTML 報表。HTML 內可切換時間區間，查看不同時間的總覽、SLO、排行與逐筆紀錄。
 
 **工具不會輸出 API Key、Authorization Header、Prompt、Response、完整 Metadata 或原始 API 回應。**
 
@@ -114,6 +114,20 @@ litellm-reporter generate \
   --output-dir ./reports
 ```
 
+若要在網頁中切換不同日期與時間查看紀錄，產生報表時先指定較長區間（最長 366 天）：
+
+```sh
+litellm-reporter generate \
+  --from 2026-12-01 \
+  --to 2026-12-14 \
+  --timezone Asia/Taipei \
+  --output-dir ./reports
+```
+
+開啟 `reports/report.html` 後，可用「全部區間／最後一天／最近 24 小時／最近 7 天／最近 30 天」快速切換、用「前一天／後一天」平移目前視窗，或直接調整開始與結束時間（報表時區，結束時間含該分鐘）。總覽、SLO、Virtual Key／使用者／模型排行、最慢請求與逐筆紀錄都會依目前區間即時重算；逐筆紀錄可搜尋、排序，並選擇每頁 10／20／50／100／全部筆。切換結果也會寫入網址的 `?from=...&to=...`，方便分享同一視角。
+
+網頁是自包含的靜態檔案，不含 API Key、也不會連回 LiteLLM，因此只能切換產生報表時已抓取的區間；要看區間外的紀錄，請以新的 `--from` / `--to` 重新產生。
+
 成功時會回報納入的記錄數、輸出檔案數與目錄，不會回顯 API Key。
 
 若不希望把金鑰放在執行程序的環境變數，可透過標準輸入傳入：
@@ -138,7 +152,9 @@ litellm-reporter generate [OPTIONS]
 
 | 參數 | 預設值 | 說明 |
 | --- | --- | --- |
-| `--day YYYY-MM-DD\|today\|yesterday` | `today` | 依指定時區選取本地日 |
+| `--day YYYY-MM-DD\|today\|yesterday` | `today` | 依指定時區選取單一本地日；與 `--from`/`--to` 不可同時使用 |
+| `--from YYYY-MM-DD\|today\|yesterday` | 無 | 區間起始本地日（含）；須與 `--to` 同時使用，區間最長 366 天 |
+| `--to YYYY-MM-DD\|today\|yesterday` | 無 | 區間結束本地日（含）；須與 `--from` 同時使用 |
 | `--timezone IANA_TIMEZONE` | `Asia/Taipei` | 例如 `Asia/Taipei`、`America/New_York` |
 | `--output-dir PATH` | `./reports` | 報表輸出目錄 |
 | `--format all\|csv\|html` | `all` | 產生全部、僅 CSV 或僅 HTML |
@@ -163,7 +179,7 @@ litellm-reporter generate [OPTIONS]
 
 ## 日期與一致性
 
-指定日期會先依 IANA 時區計算本地日，再轉成 UTC 左閉右開區間：
+指定日期（單日，或 `--from` / `--to` 含首尾的區間）會先依 IANA 時區計算本地日，再轉成 UTC 左閉右開區間：
 
 ```text
 start_utc <= startTime < end_utc
@@ -193,7 +209,7 @@ HTTP 429、5xx 與傳輸錯誤會有限次重試。若分頁期間資料持續�
 | `users.csv` | 使用者用量排行 |
 | `models.csv` | 模型與 Provider 用量排行 |
 | `slow_requests.csv` | 最慢 100 筆請求 |
-| `report.html` | 自包含的總覽、SLO 與可篩選排序資料表 |
+| `report.html` | 自包含的總覽、SLO 與可篩選排序資料表，可切換時間區間並查看逐筆紀錄 |
 
 核心指標包括：
 
@@ -208,7 +224,7 @@ HTTP 429、5xx 與傳輸錯誤會有限次重試。若分頁期間資料持續�
 
 百分位數採最近順位法。排行先依成本由高至低、再依請求數由高至低，最後以穩定字串鍵決定順序。所有成本運算使用 Decimal，避免二進位浮點累加誤差。
 
-HTML 的 CSS、JavaScript、圖示語意與預設 SLO 都編譯進原生執行檔，不會載入 CDN 或遠端資源。CSV 文字若以 `=`、`+`、`-`、`@`、Tab 或 CR 開頭，會加上單引號以降低試算表公式注入風險。
+CSV 彙總的是整個選取區間；HTML 初始顯示整個區間，之後可在頁面內縮小或平移時間視窗重算。HTML 的 CSS、JavaScript、圖示語意與預設 SLO 都編譯進原生執行檔，不會載入 CDN 或遠端資源。為了能在瀏覽器內依時間重算，HTML 會內嵌區間內每筆請求的安全欄位（Request ID、Alias、使用者、模型、狀態、時間、成本與 Token 等），但不含 API Key、Key Hash、Prompt、Response 或完整 Metadata；Virtual Key 分組只用不透明序號維持。CSV 文字若以 `=`、`+`、`-`、`@`、Tab 或 CR 開頭，會加上單引號以降低試算表公式注入風險。
 
 Unix 輸出目錄會設為 `0700`，輸出檔案設為 `0600`。所有支援平臺都先寫入暫存檔並同步，再以原子替換提交。
 
@@ -243,8 +259,8 @@ litellm-reporter generate \
 
 - API Key 只用於目前程序的 Authorization Header，內部以秘密字串保存，除錯輸出固定遮蔽。
 - API 錯誤不會附帶原始回應 Body，避免伺服器回應中的敏感資料進入終端機或 CI 記錄。
-- Key Hash 只用於記憶體內身分關聯，不會序列化到 CSV 或 HTML。
-- 報表包含 Alias、User ID、Email、Team、Organization 與 Request ID，仍可能屬於內部或個人資料；應依組織規範保存與傳送。
+- Key Hash 只用於記憶體內身分關聯，不會序列化到 CSV 或 HTML；HTML 的 Virtual Key 分組序號無法反推出 Hash。
+- 報表包含 Alias、User ID、Email、Team、Organization 與 Request ID，HTML 更包含區間內全部逐筆紀錄，仍可能屬於內部或個人資料；應依組織規範保存與傳送，區間越長檔案越大、涵蓋資料越多。
 - 排除規則在彙總前套用，且只做完整字串比對。
 
 安全問題與通報方式請參閱 [SECURITY.md](SECURITY.md)。

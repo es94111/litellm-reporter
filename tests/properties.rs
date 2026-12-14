@@ -10,6 +10,8 @@ use serde_json::json;
 fn info() -> ReportInfo {
     ReportInfo {
         day: chrono::NaiveDate::from_ymd_opt(2026, 7, 23).expect("valid day"),
+        start_day: chrono::NaiveDate::from_ymd_opt(2026, 7, 23).expect("valid day"),
+        end_day: chrono::NaiveDate::from_ymd_opt(2026, 7, 23).expect("valid day"),
         timezone: "UTC".into(),
         start_utc: Utc
             .with_ymd_and_hms(2026, 7, 23, 0, 0, 0)

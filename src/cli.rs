@@ -39,16 +39,24 @@ pub struct Cli {
 /// 支援的子命令。
 #[derive(Clone, Debug, Subcommand)]
 pub enum Command {
-    /// 產生指定本地日的報表。
+    /// 產生指定本地日或日期區間的報表。
     Generate(GenerateArgs),
 }
 
 /// `generate` 參數。
 #[derive(Clone, Debug, Args)]
 pub struct GenerateArgs {
-    /// YYYY-MM-DD、today 或 yesterday。
-    #[arg(long, default_value = "today")]
-    pub day: String,
+    /// YYYY-MM-DD、today 或 yesterday；與 --from/--to 不可同時使用。
+    #[arg(long, conflicts_with_all = ["from", "to"])]
+    pub day: Option<String>,
+
+    /// 區間起始本地日（含），YYYY-MM-DD、today 或 yesterday；須與 --to 同時使用。
+    #[arg(long, requires = "to")]
+    pub from: Option<String>,
+
+    /// 區間結束本地日（含），YYYY-MM-DD、today 或 yesterday；須與 --from 同時使用。
+    #[arg(long, requires = "from")]
+    pub to: Option<String>,
 
     /// IANA 時區名稱。
     #[arg(long, default_value = DEFAULT_TIMEZONE)]
@@ -125,13 +133,19 @@ pub struct GenerationSummary {
     pub files: usize,
 }
 
-/// 已解析的本地報表日與 UTC 邊界。
+/// 已解析的本地報表區間與 UTC 邊界。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ResolvedDay {
+    /// 區間最後一天；保留此欄位相容既有單日消費者。
     pub day: NaiveDate,
+    pub start_day: NaiveDate,
+    pub end_day: NaiveDate,
     pub timezone: Tz,
     pub range: UtcRange,
 }
+
+/// 單次報表允許的最長區間（天，含首尾）。
+pub const MAX_RANGE_DAYS: i64 = 366;
 
 /// 日期與時區解析錯誤。
 #[derive(Debug, Error)]
@@ -144,6 +158,10 @@ pub enum DateError {
     OutOfRange,
     #[error("指定時區不存在這個本地日期：{0}")]
     NonexistentLocalDay(NaiveDate),
+    #[error("--from 不可晚於 --to")]
+    InvalidRangeOrder,
+    #[error("報表區間不可超過 {MAX_RANGE_DAYS} 天")]
+    RangeTooLong,
     #[error(transparent)]
     InvalidRange(#[from] crate::api::ApiError),
 }
@@ -160,7 +178,13 @@ pub async fn run(cli: Cli) -> Result<GenerationSummary> {
 }
 
 async fn generate(arguments: GenerateArgs) -> Result<GenerationSummary> {
-    let resolved = resolve_day(&arguments.day, &arguments.timezone, Utc::now())?;
+    let resolved = resolve_range(
+        arguments.day.as_deref(),
+        arguments.from.as_deref(),
+        arguments.to.as_deref(),
+        &arguments.timezone,
+        Utc::now(),
+    )?;
     let base_url = resolve_base_url(arguments.base_url.as_deref());
     let api_key = read_api_key(arguments.api_key_stdin)?;
     let client = LiteLlmClient::new(base_url, api_key, ClientOptions::default())?;
@@ -185,6 +209,8 @@ async fn generate(arguments: GenerateArgs) -> Result<GenerationSummary> {
     let report = build_report(
         ReportInfo {
             day: resolved.day,
+            start_day: resolved.start_day,
+            end_day: resolved.end_day,
             timezone: arguments.timezone,
             start_utc: resolved.range.start,
             end_utc: resolved.range.end,
@@ -256,7 +282,7 @@ fn read_api_key(from_stdin: bool) -> Result<String> {
     Ok(key)
 }
 
-/// 解析報表日，並計算該時區的 UTC 左閉右開區間。
+/// 解析單一報表日，並計算該時區的 UTC 左閉右開區間。
 ///
 /// # Errors
 ///
@@ -266,27 +292,63 @@ pub fn resolve_day(
     timezone: &str,
     now_utc: DateTime<Utc>,
 ) -> Result<ResolvedDay, DateError> {
+    resolve_range(Some(day), None, None, timezone, now_utc)
+}
+
+/// 解析報表區間：`--day` 單日，或 `--from`/`--to` 含首尾的本地日期區間。
+///
+/// 未指定任何日期時使用指定時區的今天。區間轉成 UTC 左閉右開邊界：
+/// 起始日 00:00（含）到結束日次日 00:00（不含），夏令時間切換日因此
+/// 可能是 23 或 25 小時。
+///
+/// # Errors
+///
+/// 日期、時區、區間順序、區間長度或本地日期邊界無效時回傳錯誤。
+pub fn resolve_range(
+    day: Option<&str>,
+    from: Option<&str>,
+    to: Option<&str>,
+    timezone: &str,
+    now_utc: DateTime<Utc>,
+) -> Result<ResolvedDay, DateError> {
     let timezone =
         Tz::from_str(timezone).map_err(|_| DateError::InvalidTimezone(timezone.into()))?;
     let today = now_utc.with_timezone(&timezone).date_naive();
-    let day = match day {
-        "today" => today,
-        "yesterday" => today
-            .checked_sub_days(Days::new(1))
-            .ok_or(DateError::OutOfRange)?,
-        value => NaiveDate::parse_from_str(value, "%Y-%m-%d").map_err(|_| DateError::InvalidDay)?,
+    let (start_day, end_day) = if let (Some(from), Some(to)) = (from, to) {
+        (parse_day(from, today)?, parse_day(to, today)?)
+    } else {
+        let day = parse_day(day.unwrap_or("today"), today)?;
+        (day, day)
     };
-    let next_day = day
+    if start_day > end_day {
+        return Err(DateError::InvalidRangeOrder);
+    }
+    if (end_day - start_day).num_days() + 1 > MAX_RANGE_DAYS {
+        return Err(DateError::RangeTooLong);
+    }
+    let day_after_end = end_day
         .checked_add_days(Days::new(1))
         .ok_or(DateError::OutOfRange)?;
-    let start = local_day_boundary(timezone, day)?;
-    let end = local_day_boundary(timezone, next_day)?;
+    let start = local_day_boundary(timezone, start_day)?;
+    let end = local_day_boundary(timezone, day_after_end)?;
 
     Ok(ResolvedDay {
-        day,
+        day: end_day,
+        start_day,
+        end_day,
         timezone,
         range: UtcRange::new(start.with_timezone(&Utc), end.with_timezone(&Utc))?,
     })
+}
+
+fn parse_day(value: &str, today: NaiveDate) -> Result<NaiveDate, DateError> {
+    match value {
+        "today" => Ok(today),
+        "yesterday" => today
+            .checked_sub_days(Days::new(1))
+            .ok_or(DateError::OutOfRange),
+        value => NaiveDate::parse_from_str(value, "%Y-%m-%d").map_err(|_| DateError::InvalidDay),
+    }
 }
 
 fn local_day_boundary(timezone: Tz, day: NaiveDate) -> Result<DateTime<Tz>, DateError> {
@@ -388,6 +450,87 @@ mod tests {
             autumn.range.end - autumn.range.start,
             chrono::Duration::hours(25)
         );
+    }
+
+    #[test]
+    fn parses_inclusive_date_range_in_timezone() {
+        let resolved = resolve_range(
+            None,
+            Some("2026-07-01"),
+            Some("2026-07-23"),
+            "Asia/Taipei",
+            now(),
+        )
+        .expect("valid range");
+        assert_eq!(
+            resolved.start_day,
+            NaiveDate::from_ymd_opt(2026, 7, 1).expect("valid start day")
+        );
+        assert_eq!(
+            resolved.end_day,
+            NaiveDate::from_ymd_opt(2026, 7, 23).expect("valid end day")
+        );
+        assert_eq!(resolved.day, resolved.end_day);
+        assert_eq!(
+            resolved.range.start,
+            Utc.with_ymd_and_hms(2026, 6, 30, 16, 0, 0)
+                .single()
+                .expect("valid start boundary")
+        );
+        assert_eq!(
+            resolved.range.end,
+            Utc.with_ymd_and_hms(2026, 7, 23, 16, 0, 0)
+                .single()
+                .expect("valid end boundary")
+        );
+    }
+
+    #[test]
+    fn rejects_reversed_or_overlong_range() {
+        assert!(matches!(
+            resolve_range(None, Some("2026-07-23"), Some("2026-07-01"), "UTC", now()),
+            Err(DateError::InvalidRangeOrder)
+        ));
+        assert!(matches!(
+            resolve_range(None, Some("2025-01-01"), Some("2026-12-31"), "UTC", now()),
+            Err(DateError::RangeTooLong)
+        ));
+    }
+
+    #[test]
+    fn cli_requires_both_range_bounds_and_rejects_day_conflict() {
+        assert!(
+            Cli::try_parse_from(["litellm-reporter", "generate", "--from", "2026-07-01"]).is_err()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "litellm-reporter",
+                "generate",
+                "--day",
+                "2026-07-23",
+                "--from",
+                "2026-07-01",
+                "--to",
+                "2026-07-23",
+            ])
+            .is_err()
+        );
+        let cli = Cli::try_parse_from([
+            "litellm-reporter",
+            "generate",
+            "--from",
+            "2026-07-01",
+            "--to",
+            "2026-07-23",
+        ])
+        .expect("valid range arguments");
+        match cli.command {
+            Command::Generate(arguments) => {
+                assert_eq!(arguments.from.as_deref(), Some("2026-07-01"));
+                assert_eq!(arguments.to.as_deref(), Some("2026-07-23"));
+                assert_eq!(arguments.day, None);
+            }
+        }
     }
 
     #[test]

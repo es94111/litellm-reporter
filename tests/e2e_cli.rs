@@ -124,6 +124,11 @@ async fn generates_six_safe_report_files_end_to_end() {
     let html = fs::read_to_string(directory.path().join("report.html")).expect("HTML report");
     assert!(html.contains("&lt;script&gt;model&lt;/script&gt;"));
     assert!(!html.contains("<script>model</script>"));
+    assert!(!html.contains("hashed-e2e"), "Key Hash 不可進入 HTML");
+    assert!(html.contains("查看不同時間的紀錄"));
+    assert!(html.contains("data-time-start"));
+    assert!(html.contains(r#"id="panel-records""#));
+    assert!(html.contains("req-e2e"));
     let keys =
         fs::read_to_string(directory.path().join("virtual_keys.csv")).expect("Virtual Key CSV");
     assert!(keys.contains("'=unsafe-alias"));
@@ -157,4 +162,45 @@ async fn returns_nonzero_without_exposing_error_response_or_key() {
     assert!(stderr.contains("認證失敗"));
     assert!(!stderr.contains("private upstream response body"));
     assert!(!stderr.contains(SYNTHETIC_KEY));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn generates_a_date_range_report_for_time_switching() {
+    let server = MockServer::start().await;
+    mount_success_mocks(&server).await;
+
+    let directory = tempdir().expect("temporary output directory");
+    let output = Command::new(cargo_bin!("litellm-reporter"))
+        .args([
+            "generate",
+            "--from",
+            "2026-07-01",
+            "--to",
+            "2026-07-23",
+            "--timezone",
+            "UTC",
+            "--output-dir",
+        ])
+        .arg(directory.path())
+        .env("LITELLM_REPORTER_BASE_URL", server.uri())
+        .env("LITELLM_REPORTER_API_KEY", SYNTHETIC_KEY)
+        .output()
+        .expect("binary should run");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let overview = fs::read_to_string(directory.path().join("overview.csv")).expect("overview CSV");
+    assert!(overview.contains("2026-07-23,2026-07-01,2026-07-23,UTC"));
+
+    let html = fs::read_to_string(directory.path().join("report.html")).expect("HTML report");
+    assert!(html.contains("2026-07-01 – 2026-07-23"));
+    assert!(html.contains(r#"value="2026-07-01T00:00""#));
+    assert!(html.contains(r#"value="2026-07-23T23:59""#));
+    assert!(html.contains(r#"data-time-preset="30d""#));
+    assert!(!html.contains("hashed-e2e"));
+    assert!(!html.contains(SENSITIVE_PROMPT));
+    assert!(!html.contains(SENSITIVE_RESPONSE));
 }
