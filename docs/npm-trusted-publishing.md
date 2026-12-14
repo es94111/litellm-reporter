@@ -25,7 +25,7 @@ unpublish 也不能重用；因此不可用重跑 `0.1.0` 的方式補上 proven
 
 | npmjs.com 欄位 | 本專案應填值 | 說明 |
 | --- | --- | --- |
-| Organization or user | `doggy8088` | 這是 GitHub 儲存庫擁有者，不是 npm 使用者名稱 |
+| Organization or user | `es94111` | 這是 GitHub 儲存庫擁有者，不是 npm 使用者名稱 |
 | Repository | `litellm-reporter` | 只填儲存庫名稱 |
 | Workflow filename | `npm-publish.yml` | 只填檔名，不填 `.github/workflows/` 路徑 |
 | Environment name | 留空 | 目前 publish job 沒有設定 GitHub Environment |
@@ -191,7 +191,6 @@ npmjs.com 儲存 Trusted Publisher 設定時不會主動驗證欄位；設定錯
 
 來源：
 
-- [失敗的 GitHub Actions run](https://github.com/doggy8088/litellm-reporter/actions/runs/29991202586)
 - [npm：Trusted Publishing troubleshooting 與限制](https://docs.npmjs.com/trusted-publishers/#troubleshooting)
 
 * * *

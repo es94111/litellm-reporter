@@ -250,7 +250,7 @@ pub fn render_html(report: &Report, slo: &SloConfig) -> Result<String, HtmlRepor
   </section>
 
   <footer class="footer">
-    <span class="footer-brand"><span class="footer-mark" aria-hidden="true"></span><span>本工具由 <a href="https://www.facebook.com/will.fans/">Will 保哥的技術交流中心</a> 設計與製作 | <a href="https://github.com/doggy8088/litellm-reporter">litellm-reporter</a> {version}</span></span>
+    <span class="footer-brand"><span class="footer-mark" aria-hidden="true"></span><span><a href="https://github.com/es94111/litellm-reporter">litellm-reporter</a> {version}</span></span>
     <span>產生時間 {generated_at}</span>
   </footer>
 </main>
@@ -898,8 +898,8 @@ mod tests {
         assert!(html.contains(r#"rel="icon" type="image/png" href="data:image/png;base64,"#));
         assert!(html.contains("data:image/webp;base64,"));
         assert!(!html.contains("依成本排序，身分欄位由 active 與 deleted Key 補強。"));
-        assert!(html.contains(r#"href="https://www.facebook.com/will.fans/""#));
-        assert!(html.contains(r#"href="https://github.com/doggy8088/litellm-reporter""#));
+        assert!(html.contains(r#"href="https://github.com/es94111/litellm-reporter""#));
+        assert!(!html.contains("doggy8088"));
         // 時間切換、逐筆紀錄與分頁控制都必須存在於自包含網頁中。
         assert!(html.contains("data-time-start"));
         assert!(html.contains("data-time-end"));

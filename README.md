@@ -89,12 +89,12 @@ npm install --global litellm-reporter
 npx litellm-reporter generate --day yesterday
 ```
 
-npm 的 `postinstall` 會從 `doggy8088/litellm-reporter` GitHub Release 下載目前版本與平臺對應的原生執行檔。安裝器會先下載同名 `.sha256`，驗證成功後才解壓及安裝；Release 缺少資產或 checksum 不符時會中止。
+npm 的 `postinstall` 會從 `es94111/litellm-reporter` GitHub Release 下載目前版本與平臺對應的原生執行檔。安裝器會先下載同名 `.sha256`，驗證成功後才解壓及安裝；Release 缺少資產或 checksum 不符時會中止。
 
 從原始碼建置：
 
 ```sh
-git clone https://github.com/doggy8088/litellm-reporter.git
+git clone https://github.com/es94111/litellm-reporter.git
 cd litellm-reporter
 cargo build --release --locked
 ./target/release/litellm-reporter --version

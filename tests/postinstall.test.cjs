@@ -34,7 +34,7 @@ test('formats artifact names and release URLs', () => {
   assert.equal(artifactName('aarch64-unknown-linux-musl'), 'litellm-reporter-aarch64-unknown-linux-musl.tar.xz');
   assert.equal(artifactName('x86_64-pc-windows-msvc'), 'litellm-reporter-x86_64-pc-windows-msvc.zip');
   assert.equal(artifactName('aarch64-pc-windows-msvc'), 'litellm-reporter-aarch64-pc-windows-msvc.zip');
-  assert.equal(releaseBaseUrl('1.2.3'), 'https://github.com/doggy8088/litellm-reporter/releases/download/v1.2.3');
+  assert.equal(releaseBaseUrl('1.2.3'), 'https://github.com/es94111/litellm-reporter/releases/download/v1.2.3');
 });
 
 test('verifies sha256 checksums', () => {
