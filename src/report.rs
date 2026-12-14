@@ -14,7 +14,12 @@ const SLOW_REQUEST_LIMIT: usize = 100;
 /// 報表的時間與產生資訊。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct ReportInfo {
+    /// 區間最後一天；保留此欄位相容既有單日報表消費者。
     pub day: NaiveDate,
+    /// 區間第一天（本地日期，含）。
+    pub start_day: NaiveDate,
+    /// 區間最後一天（本地日期，含）。
+    pub end_day: NaiveDate,
     pub timezone: String,
     pub start_utc: DateTime<Utc>,
     pub end_utc: DateTime<Utc>,
@@ -104,6 +109,40 @@ pub struct SlowRequestRow {
     pub litellm_overhead_ms: Option<u64>,
 }
 
+/// 供 HTML 在瀏覽器內依時間重算的單筆安全紀錄。
+///
+/// 只包含報表已使用的欄位；不包含 API Key Hash、Prompt、Response 或完整
+/// Metadata。`key_group` 是不透明的序號，僅用來維持 Virtual Key 分組，
+/// 無法反推出原始 Hash。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct RecordRow {
+    pub request_id: String,
+    pub key_group: String,
+    pub key_alias: String,
+    pub user_id: Option<String>,
+    pub user_email: Option<String>,
+    pub team_id: Option<String>,
+    pub team_alias: Option<String>,
+    pub organization_id: Option<String>,
+    pub organization_alias: Option<String>,
+    pub key_deleted: Option<bool>,
+    pub model: String,
+    pub provider: Option<String>,
+    pub status: String,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub cost: Decimal,
+    pub total_tokens: u64,
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub start_time: DateTime<Utc>,
+    pub end_time: DateTime<Utc>,
+    pub latency_ms: u64,
+    pub ttft_ms: Option<u64>,
+    pub cache_hit: bool,
+    pub retries: u32,
+    pub litellm_overhead_ms: Option<u64>,
+}
+
 /// 完整報表資料。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct Report {
@@ -113,6 +152,8 @@ pub struct Report {
     pub users: Vec<UserRow>,
     pub models: Vec<ModelRow>,
     pub slow_requests: Vec<SlowRequestRow>,
+    /// 區間內全部安全紀錄，供 HTML 切換時間後重算；CSV 不輸出此欄位。
+    pub records: Vec<RecordRow>,
 }
 
 /// 排除規則；所有比對均為完整字串比對。
@@ -153,7 +194,76 @@ pub fn build_report(info: ReportInfo, records: &[&SpendLog]) -> Report {
         users: user_rows(records),
         models: model_rows(records),
         slow_requests: slow_request_rows(records),
+        records: record_rows(records),
     }
+}
+
+fn record_rows(records: &[&SpendLog]) -> Vec<RecordRow> {
+    // 以內部 Hash 的排序指派不透明序號：分組穩定且與輸入順序無關，
+    // 同時不把 Hash 本身寫入任何輸出。
+    let internal_keys: std::collections::BTreeSet<String> = records
+        .iter()
+        .map(|record| {
+            record
+                .api_key_hash
+                .clone()
+                .unwrap_or_else(|| "unidentified".into())
+        })
+        .collect();
+    let group_ids: BTreeMap<String, String> = internal_keys
+        .into_iter()
+        .enumerate()
+        .map(|(index, internal_key)| (internal_key, format!("key-{}", index + 1)))
+        .collect();
+
+    let mut rows: Vec<RecordRow> = records
+        .iter()
+        .map(|record| {
+            let internal_key = record
+                .api_key_hash
+                .clone()
+                .unwrap_or_else(|| "unidentified".into());
+            RecordRow {
+                request_id: record.request_id.clone(),
+                key_group: group_ids
+                    .get(&internal_key)
+                    .cloned()
+                    .unwrap_or_else(|| "key-0".into()),
+                key_alias: record
+                    .metadata
+                    .key_alias
+                    .clone()
+                    .unwrap_or_else(|| "未識別 Virtual Key".into()),
+                user_id: record.user_id.clone(),
+                user_email: record.metadata.user_email.clone(),
+                team_id: record.team_id.clone(),
+                team_alias: record.metadata.team_alias.clone(),
+                organization_id: record.organization_id.clone(),
+                organization_alias: record.metadata.organization_alias.clone(),
+                key_deleted: record.metadata.key_deleted,
+                model: record.model.clone(),
+                provider: record.provider.clone(),
+                status: record.status.clone(),
+                cost: record.spend,
+                total_tokens: record.total_tokens,
+                prompt_tokens: record.prompt_tokens,
+                completion_tokens: record.completion_tokens,
+                start_time: record.start_time,
+                end_time: record.end_time,
+                latency_ms: record.request_duration_ms,
+                ttft_ms: record.ttft_ms(),
+                cache_hit: record.cache_hit,
+                retries: record.metadata.retry_count,
+                litellm_overhead_ms: record.metadata.litellm_overhead_ms,
+            }
+        })
+        .collect();
+    rows.sort_by(|left, right| {
+        left.start_time
+            .cmp(&right.start_time)
+            .then_with(|| left.request_id.cmp(&right.request_id))
+    });
+    rows
 }
 
 impl Metrics {
@@ -501,6 +611,8 @@ mod tests {
     fn info() -> ReportInfo {
         ReportInfo {
             day: NaiveDate::from_ymd_opt(2026, 7, 23).expect("valid day"),
+            start_day: NaiveDate::from_ymd_opt(2026, 7, 23).expect("valid day"),
+            end_day: NaiveDate::from_ymd_opt(2026, 7, 23).expect("valid day"),
             timezone: "Asia/Taipei".into(),
             start_utc: Utc
                 .with_ymd_and_hms(2026, 7, 22, 16, 0, 0)
@@ -563,6 +675,30 @@ mod tests {
         let report = build_report(info(), &refs);
         assert_eq!(report.models[0].model, "model-a");
         assert_eq!(report.models[1].model, "model-b");
+    }
+
+    #[test]
+    fn records_are_time_sorted_with_opaque_key_groups() {
+        let records = [
+            log("req-b", "hash-b", "model-b", "0.1", 5, 10),
+            log("req-a", "hash-a", "model-a", "0.1", 1, 10),
+            log("req-c", "hash-a", "model-a", "0.1", 9, 10),
+        ];
+        let refs: Vec<_> = records.iter().collect();
+        let report = build_report(info(), &refs);
+        let ids: Vec<_> = report
+            .records
+            .iter()
+            .map(|row| row.request_id.as_str())
+            .collect();
+        assert_eq!(ids, ["req-a", "req-b", "req-c"]);
+        assert_eq!(report.records[0].key_group, report.records[2].key_group);
+        assert_ne!(report.records[0].key_group, report.records[1].key_group);
+        let serialized = serde_json::to_string(&report.records).expect("serializable records");
+        // Alias 本身含 hash 字樣（測試資料），改查完整 JSON 字串值。
+        assert!(!serialized.contains(r#""hash-a""#));
+        assert!(!serialized.contains(r#""hash-b""#));
+        assert!(serialized.contains(r#""key_group":"key-"#));
     }
 
     #[test]

@@ -57,11 +57,21 @@ pub fn render_csv(report: &Report) -> Result<CsvBundle, CsvReportError> {
 
 fn overview_csv(report: &Report) -> Result<Vec<u8>, CsvReportError> {
     let mut writer = Writer::from_writer(Vec::new());
-    let mut header = vec!["day", "timezone", "start_utc", "end_utc", "generated_at"];
+    let mut header = vec![
+        "day",
+        "start_day",
+        "end_day",
+        "timezone",
+        "start_utc",
+        "end_utc",
+        "generated_at",
+    ];
     header.extend(metrics_header());
     writer.write_record(header)?;
     let mut row = vec![
         report.info.day.to_string(),
+        report.info.start_day.to_string(),
+        report.info.end_day.to_string(),
         safe_text(&report.info.timezone),
         report.info.start_utc.to_rfc3339(),
         report.info.end_utc.to_rfc3339(),
@@ -272,6 +282,8 @@ mod tests {
         Report {
             info: ReportInfo {
                 day: chrono::NaiveDate::from_ymd_opt(2026, 7, 23).expect("valid day"),
+                start_day: chrono::NaiveDate::from_ymd_opt(2026, 7, 1).expect("valid start day"),
+                end_day: chrono::NaiveDate::from_ymd_opt(2026, 7, 23).expect("valid end day"),
                 timezone: "Asia/Taipei".into(),
                 start_utc: Utc
                     .with_ymd_and_hms(2026, 7, 22, 16, 0, 0)
@@ -296,6 +308,7 @@ mod tests {
                 metrics: Metrics::default(),
             }],
             models: vec![],
+            records: vec![],
             slow_requests: vec![SlowRequestRow {
                 rank: 1,
                 request_id: "req-1".into(),
@@ -332,6 +345,14 @@ mod tests {
                 "slow_requests.csv"
             ]
         );
+    }
+
+    #[test]
+    fn overview_csv_records_the_inclusive_range() {
+        let bundle = render_csv(&report()).expect("CSV should render");
+        let overview = String::from_utf8(bundle.overview).expect("UTF-8 CSV");
+        assert!(overview.contains("day,start_day,end_day,timezone"));
+        assert!(overview.contains("2026-07-23,2026-07-01,2026-07-23,Asia/Taipei"));
     }
 
     #[test]

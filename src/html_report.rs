@@ -1,5 +1,8 @@
 //! 自包含 HTML 報表。
 
+use std::str::FromStr;
+
+use chrono_tz::Tz;
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -69,7 +72,9 @@ pub fn render_html(report: &Report, slo: &SloConfig) -> Result<String, HtmlRepor
     }))
     .map_err(HtmlReportError::Json)?;
     let overview = &report.overview;
-    let title = format!("LiteLLM 每日脈動 · {}", report.info.day);
+    let range_label = range_label(report);
+    let title = format!("LiteLLM 每日脈動 · {range_label}");
+    let (start_input, end_input) = time_input_values(report);
     let asset_css = format!(
         r#":root{{--report-ambient-image:url("data:image/webp;base64,{}");--brand-logo-image:url("data:image/png;base64,{}");}}"#,
         REPORT_AMBIENT_B64.trim(),
@@ -84,7 +89,7 @@ pub fn render_html(report: &Report, slo: &SloConfig) -> Result<String, HtmlRepor
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light">
-<meta name="description" content="LiteLLM 成本、Token、效能與可靠度的每日營運觀測報表">
+<meta name="description" content="LiteLLM 成本、Token、效能與可靠度的營運觀測報表，可切換時間區間查看紀錄">
 <title>{title}</title>
 <link rel="icon" type="image/png" href="{favicon}">
 <style>{asset_css}{css}</style>
@@ -102,15 +107,15 @@ pub fn render_html(report: &Report, slo: &SloConfig) -> Result<String, HtmlRepor
         </span>
       </a>
       <span class="report-stamp">
-        <span>報表日期</span>
-        <strong>{day}</strong>
+        <span>目前顯示區間</span>
+        <strong data-range-label>{range_label}</strong>
       </span>
     </nav>
     <div class="hero-layout">
       <div class="hero-copy">
         <p class="eyebrow">LiteLLM 運行洞察 · {timezone}</p>
         <h1>LiteLLM 每日脈動</h1>
-        <p class="subtitle">以單日視角掌握成本、Token、效能與可靠度，讓每一個異常訊號都有清楚脈絡。</p>
+        <p class="subtitle">切換時間區間，掌握不同時間的成本、Token、效能與逐筆紀錄，讓每一個異常訊號都有清楚脈絡。</p>
       </div>
       <dl class="meta">
         <div>
@@ -119,22 +124,56 @@ pub fn render_html(report: &Report, slo: &SloConfig) -> Result<String, HtmlRepor
         </div>
         <div>
           <dt>UTC 統計區間</dt>
-          <dd><span>{start_utc}</span><span>{end_utc}</span></dd>
+          <dd><span data-range-start-utc>{start_utc}</span><span data-range-end-utc>{end_utc}</span></dd>
         </div>
       </dl>
     </div>
   </header>
 
+  <section class="time-switch" aria-labelledby="time-switch-title">
+    <div class="time-switch-heading">
+      <div>
+        <p class="section-kicker">時間切換</p>
+        <h2 id="time-switch-title">查看不同時間的紀錄</h2>
+      </div>
+      <p class="time-switch-summary" data-time-summary aria-live="polite">目前顯示全部報表區間</p>
+    </div>
+    <div class="time-presets" role="group" aria-label="快速時間區間">
+      <button class="time-preset is-active" type="button" data-time-preset="all">全部區間</button>
+      <button class="time-preset" type="button" data-time-preset="last-day">最後一天</button>
+      <button class="time-preset" type="button" data-time-preset="24h">最近 24 小時</button>
+      <button class="time-preset" type="button" data-time-preset="7d">最近 7 天</button>
+      <button class="time-preset" type="button" data-time-preset="30d">最近 30 天</button>
+      <span class="time-shift">
+        <button class="time-preset" type="button" data-time-shift="-1">← 前一天</button>
+        <button class="time-preset" type="button" data-time-shift="1">後一天 →</button>
+      </span>
+    </div>
+    <div class="time-inputs">
+      <label class="time-field">
+        <span>開始時間（{timezone}）</span>
+        <input type="datetime-local" step="60" value="{start_input}" min="{start_input}" max="{end_input}" data-time-start>
+      </label>
+      <span class="time-arrow" aria-hidden="true">→</span>
+      <label class="time-field">
+        <span>結束時間（含該分鐘）</span>
+        <input type="datetime-local" step="60" value="{end_input}" min="{start_input}" max="{end_input}" data-time-end>
+      </label>
+      <p class="time-error" data-time-error role="alert" hidden></p>
+    </div>
+    <p class="time-note">網頁只包含產生報表時抓取的區間資料，不會連回 LiteLLM；要查看更早或更晚的紀錄，請以 --from / --to 重新產生較長區間。</p>
+  </section>
+
   <div class="signal-grid">
     <section class="overview-section" aria-labelledby="overview-title">
       <header class="section-heading">
         <div>
-          <p class="section-kicker">今日摘要</p>
+          <p class="section-kicker">區間摘要</p>
           <h2 id="overview-title">核心脈動</h2>
         </div>
         <p class="section-copy">關鍵用量與效能指標</p>
       </header>
-      <div class="overview-grid" aria-label="總覽指標">
+      <div class="overview-grid" aria-label="總覽指標" data-overview-grid>
         {overview_cards}
       </div>
     </section>
@@ -145,9 +184,9 @@ pub fn render_html(report: &Report, slo: &SloConfig) -> Result<String, HtmlRepor
           <p class="section-kicker">SLO 狀態</p>
           <h2 id="slo-title">服務健康度</h2>
         </div>
-        <span class="live-indicator"><span aria-hidden="true"></span>單日狀態</span>
+        <span class="live-indicator"><span aria-hidden="true"></span>目前區間狀態</span>
       </header>
-      <div class="slo-grid" aria-label="SLO 狀態">
+      <div class="slo-grid" aria-label="SLO 狀態" data-slo-grid>
         {slo_cards}
       </div>
     </section>
@@ -168,6 +207,7 @@ pub fn render_html(report: &Report, slo: &SloConfig) -> Result<String, HtmlRepor
         <button class="tab" id="tab-users" role="tab" aria-controls="panel-users" aria-selected="false" data-filter-placeholder="輸入使用者或 User ID" tabindex="-1"><span class="tab-index">02</span><span>使用者</span></button>
         <button class="tab" id="tab-models" role="tab" aria-controls="panel-models" aria-selected="false" data-filter-placeholder="輸入模型或 Provider" tabindex="-1"><span class="tab-index">03</span><span>模型</span></button>
         <button class="tab" id="tab-slow" role="tab" aria-controls="panel-slow" aria-selected="false" data-filter-placeholder="輸入 Request ID、Alias、使用者或模型" tabindex="-1"><span class="tab-index">04</span><span>最慢請求</span></button>
+        <button class="tab" id="tab-records" role="tab" aria-controls="panel-records" aria-selected="false" data-filter-placeholder="輸入 Request ID、Alias、使用者、模型或狀態" tabindex="-1"><span class="tab-index">05</span><span>逐筆紀錄</span></button>
       </div>
       <label class="filter-control">
         <span class="metric-label">篩選目前資料表</span>
@@ -179,10 +219,34 @@ pub fn render_html(report: &Report, slo: &SloConfig) -> Result<String, HtmlRepor
       </label>
     </div>
 
+    <div class="pagination" aria-label="資料表分頁">
+      <label class="page-size">
+        <span>每頁筆數</span>
+        <select data-page-size>
+          <option value="10">10</option>
+          <option value="20" selected>20</option>
+          <option value="50">50</option>
+          <option value="100">100</option>
+          <option value="all">全部</option>
+        </select>
+      </label>
+      <span class="pagination-info" data-pagination-info aria-live="polite"></span>
+      <span class="pagination-actions">
+        <button class="page-button" type="button" data-page-prev>上一頁</button>
+        <label class="page-jump">
+          <span class="visually-hidden">跳到頁碼</span>
+          <input type="number" min="1" value="1" data-page-jump>
+        </label>
+        <button class="page-button" type="button" data-page-go>跳轉</button>
+        <button class="page-button" type="button" data-page-next>下一頁</button>
+      </span>
+    </div>
+
     {key_panel}
     {user_panel}
     {model_panel}
     {slow_panel}
+    {records_panel}
   </section>
 
   <footer class="footer">
@@ -199,7 +263,9 @@ pub fn render_html(report: &Report, slo: &SloConfig) -> Result<String, HtmlRepor
         favicon = favicon,
         asset_css = asset_css,
         css = REPORT_CSS,
-        day = report.info.day,
+        range_label = escape_html(&range_label),
+        start_input = start_input,
+        end_input = end_input,
         timezone = escape_html(&report.info.timezone),
         start_utc = report.info.start_utc.to_rfc3339(),
         end_utc = report.info.end_utc.to_rfc3339(),
@@ -210,10 +276,37 @@ pub fn render_html(report: &Report, slo: &SloConfig) -> Result<String, HtmlRepor
         user_panel = user_panel(report),
         model_panel = model_panel(report),
         slow_panel = slow_panel(report),
+        records_panel = records_panel(report),
         version = env!("CARGO_PKG_VERSION"),
         data = escape_json_for_script(&data),
         js = REPORT_JS
     ))
+}
+
+fn range_label(report: &Report) -> String {
+    if report.info.start_day == report.info.end_day {
+        report.info.start_day.to_string()
+    } else {
+        format!("{} – {}", report.info.start_day, report.info.end_day)
+    }
+}
+
+/// 區間邊界轉成報表時區的 `datetime-local` 值；結束值是最後一個
+/// 包含在內的分鐘（區間本身為左閉右開）。
+fn time_input_values(report: &Report) -> (String, String) {
+    let timezone = Tz::from_str(&report.info.timezone).unwrap_or(chrono_tz::UTC);
+    let start = report
+        .info
+        .start_utc
+        .with_timezone(&timezone)
+        .format("%Y-%m-%dT%H:%M")
+        .to_string();
+    let end_inclusive = report.info.end_utc - chrono::Duration::minutes(1);
+    let end = end_inclusive
+        .with_timezone(&timezone)
+        .format("%Y-%m-%dT%H:%M")
+        .to_string();
+    (start, end)
 }
 
 fn overview_cards(metrics: &Metrics) -> String {
@@ -499,6 +592,80 @@ fn slow_panel(report: &Report) -> String {
     )
 }
 
+#[allow(clippy::format_collect)]
+fn records_panel(report: &Report) -> String {
+    // 無 JavaScript 時先顯示最新 20 筆；啟用後由 report.js 依目前
+    // 時間區間、篩選、排序與分頁重新渲染全部紀錄。
+    let timezone = Tz::from_str(&report.info.timezone).unwrap_or(chrono_tz::UTC);
+    let rows = report
+        .records
+        .iter()
+        .rev()
+        .take(20)
+        .map(|row| {
+            let search = format!(
+                "{} {} {} {} {}",
+                row.request_id,
+                row.key_alias,
+                row.user_email.as_deref().or(row.user_id.as_deref()).unwrap_or_default(),
+                row.model,
+                row.status
+            );
+            let start = row
+                .start_time
+                .with_timezone(&timezone)
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string();
+            format!(
+                r#"<tr data-search="{search}"><td>{start}</td><td class="request-id-cell" data-value="{request_id}" data-copy-request-id="{request_id}" title="雙擊複製完整 Request ID">{short_request_id}</td><td>{alias}</td>{user}<td>{model}</td><td>{status}</td><td data-value="{cost}">${formatted_cost}</td><td data-value="{tokens}">{formatted_tokens}</td><td data-value="{latency}">{formatted_latency}</td><td data-value="{ttft}">{formatted_ttft}</td></tr>"#,
+                search = escape_html(&search.to_lowercase()),
+                start = start,
+                request_id = escape_html(&row.request_id),
+                short_request_id = escape_html(&shorten_request_id(&row.request_id)),
+                alias = escape_html(&row.key_alias),
+                user = user_cell(
+                    row.user_email
+                        .as_deref()
+                        .or(row.user_id.as_deref())
+                        .unwrap_or("未識別使用者"),
+                    None
+                ),
+                model = escape_html(&row.model),
+                status = escape_html(&row.status),
+                cost = row.cost,
+                formatted_cost = format_decimal(row.cost),
+                tokens = row.total_tokens,
+                formatted_tokens = format_token_value(row.total_tokens),
+                latency = row.latency_ms,
+                formatted_latency = format_u64(row.latency_ms),
+                ttft = row.ttft_ms.unwrap_or_default(),
+                formatted_ttft = row.ttft_ms.map(format_u64).unwrap_or_default()
+            )
+        })
+        .collect::<String>();
+    panel_custom(
+        "panel-records",
+        "tab-records",
+        "逐筆紀錄",
+        "目前時間區間內的全部請求，預設依開始時間由新到舊排列。",
+        &[
+            "開始時間",
+            "Request ID",
+            "Alias",
+            "使用者",
+            "模型",
+            "狀態",
+            "成本",
+            "Token",
+            "延遲 ms",
+            "TTFT ms",
+        ],
+        &rows,
+        report.records.is_empty(),
+        true,
+    )
+}
+
 fn metrics_cells(metrics: &Metrics) -> String {
     format!(
         r#"<td data-value="{cost}">${formatted_cost}</td><td data-value="{requests}">{requests}</td><td data-value="{tokens}">{formatted_tokens}</td><td data-value="{failure}">{formatted_failure}%</td><td data-value="{latency}">{formatted_latency}</td><td data-value="{ttft}">{formatted_ttft}</td><td data-value="{cache}">{formatted_cache}%</td><td data-value="{retries}">{retries}</td><td data-value="{peak}">{peak}</td>"#,
@@ -678,6 +845,8 @@ mod tests {
         Report {
             info: ReportInfo {
                 day: chrono::NaiveDate::from_ymd_opt(2026, 7, 23).expect("valid day"),
+                start_day: chrono::NaiveDate::from_ymd_opt(2026, 7, 23).expect("valid day"),
+                end_day: chrono::NaiveDate::from_ymd_opt(2026, 7, 23).expect("valid day"),
                 timezone: "Asia/Taipei".into(),
                 start_utc: Utc
                     .with_ymd_and_hms(2026, 7, 22, 16, 0, 0)
@@ -702,6 +871,7 @@ mod tests {
                 metrics: Metrics::default(),
             }],
             slow_requests: vec![],
+            records: vec![],
         }
     }
 
@@ -730,6 +900,16 @@ mod tests {
         assert!(!html.contains("依成本排序，身分欄位由 active 與 deleted Key 補強。"));
         assert!(html.contains(r#"href="https://www.facebook.com/will.fans/""#));
         assert!(html.contains(r#"href="https://github.com/doggy8088/litellm-reporter""#));
+        // 時間切換、逐筆紀錄與分頁控制都必須存在於自包含網頁中。
+        assert!(html.contains("data-time-start"));
+        assert!(html.contains("data-time-end"));
+        assert!(html.contains(r#"data-time-preset="7d""#));
+        assert!(html.contains(r#"data-time-shift="-1""#));
+        assert!(html.contains("查看不同時間的紀錄"));
+        assert!(html.contains(r#"id="panel-records""#));
+        assert!(html.contains("data-page-size"));
+        assert!(html.contains(r#"value="2026-07-23T00:00""#));
+        assert!(html.contains(r#"value="2026-07-23T23:59""#));
     }
 
     #[test]

@@ -748,7 +748,7 @@ mod tests {
             .fetch_spend_logs(range())
             .await
             .expect("empty snapshot");
-        assert!(records.is_empty());
+        assert_eq!(records.len(), 0);
     }
 
     #[tokio::test]
@@ -770,7 +770,7 @@ mod tests {
             .fetch_spend_logs(range())
             .await
             .expect("stable snapshot");
-        assert!(records.is_empty());
+        assert_eq!(records.len(), 0);
     }
 
     #[tokio::test]
