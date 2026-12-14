@@ -4,7 +4,7 @@
 
 * * *
 
-## 未發布
+## 0.1.5 - 2026-12-14
 
 ### 新增
 
@@ -15,6 +15,10 @@
 ### 安全
 
 - HTML 內嵌的逐筆紀錄只含報表既有安全欄位，不含 API Key、Key Hash、Prompt、Response 或完整 Metadata；Virtual Key 分組改用不透明序號，無法反推出 Hash。
+
+### 變更
+
+- 儲存庫已切成獨立 repo（es94111/litellm-reporter），npm postinstall 下載來源、README、報表頁尾與安全通報管道全部改指向新 repo；GitHub Release 資產改由新 repo 發布。
 
 * * *
 
