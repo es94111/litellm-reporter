@@ -19,7 +19,7 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/doggy8088/litellm-reporter.git"
+    "url": "git+https://github.com/es94111/litellm-reporter.git"
   },
   "keywords": [
     "rust",

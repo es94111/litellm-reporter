@@ -14,13 +14,13 @@
 
 ## 發佈前設定
 
-GitHub Repository 應為 `doggy8088/litellm-reporter`。
+GitHub Repository 應為 `es94111/litellm-reporter`。
 
 npm 建議設定 Trusted Publisher：
 
 | 欄位 | 值 |
 | --- | --- |
-| Organization or user | `doggy8088` |
+| Organization or user | `es94111` |
 | Repository | `litellm-reporter` |
 | Workflow filename | `npm-publish.yml` |
 | Allowed action | `npm publish` |

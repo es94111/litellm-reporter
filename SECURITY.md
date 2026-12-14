@@ -13,7 +13,7 @@
 
 請勿在公開 Issue、Pull Request、測試資料或記錄中提供 LiteLLM API Key、Authorization Header、Prompt、Response、完整 Metadata 或原始 API 回應。
 
-安全問題請私下寄送至 <doggy.huang@gmail.com>，內容應包含受影響版本、可重現步驟、預期影響與已知緩解方式。寄送前應移除或遮蔽所有真實憑證與個人資料。
+安全問題請透過 [GitHub 私下漏洞通報](https://github.com/es94111/litellm-reporter/security/advisories/new) 私下回報，內容應包含受影響版本、可重現步驟、預期影響與已知緩解方式。通報前應移除或遮蔽所有真實憑證與個人資料。
 
 * * *
 
