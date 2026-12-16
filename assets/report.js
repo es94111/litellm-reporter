@@ -317,6 +317,7 @@
         internalKey,
         ...describe(first),
         metrics: computeMetrics(group),
+        records: group,
       });
     }
     rows.sort(compareRanking);
@@ -328,6 +329,71 @@
 
   function userDisplay(record) {
     return record.userEmail || record.userId || "未識別使用者";
+  }
+
+
+  // 最近 N 筆請求（新到舊），供金鑰排行展開明細。
+  function latestRequests(records, count = 5) {
+    return [...records]
+      .sort(
+        (a, b) =>
+          b.startMs - a.startMs ||
+          (a.requestId < b.requestId ? -1 : a.requestId > b.requestId ? 1 : 0),
+      )
+      .slice(0, count);
+  }
+
+  // 使用者各模型統計：請求數、Token、費用、失敗/總請求等，依費用排序。
+  function modelBreakdown(records) {
+    const rows = [];
+    for (const [model, group] of groupRecords(records, (r) => r.model)) {
+      rows.push({
+        model,
+        provider: firstByRequestId(group).provider || "",
+        metrics: computeMetrics(group),
+        latestStartMs: Math.max(...group.map((r) => r.startMs)),
+      });
+    }
+    rows.sort(
+      (a, b) =>
+        compareDecimal(b.metrics.cost, a.metrics.cost) ||
+        b.metrics.requests - a.metrics.requests ||
+        (a.model < b.model ? -1 : a.model > b.model ? 1 : 0),
+    );
+    return rows;
+  }
+
+  // 預設區間：「今天」＝報表結束日（報表時區）當天 00:00 到區間結束。
+  function todayRange(info, boundStartMs, boundEndMs, timeZone) {
+    const start = zonedTimeToUtc(`${info.end_day}T00:00`, timeZone);
+    if (start == null || start < boundStartMs || start >= boundEndMs) {
+      return [boundStartMs, boundEndMs];
+    }
+    return [start, boundEndMs];
+  }
+
+  // 自動更新後的新區間：快速區間跟著新邊界重算；自訂區間保留原時間，
+  // 若原本結束時間就是舊區間結尾（跟著最新），延伸到新結尾。
+  function rangeAfterRefresh(preset, startMs, endMs, oldBounds, newBounds, info, timeZone) {
+    const [newStart, newEnd] = newBounds;
+    switch (preset) {
+      case "today":
+      case "last-day":
+        return todayRange(info, newStart, newEnd, timeZone);
+      case "24h":
+        return [Math.max(newEnd - DAY_MS, newStart), newEnd];
+      case "7d":
+        return [Math.max(newEnd - 7 * DAY_MS, newStart), newEnd];
+      case "30d":
+        return [Math.max(newEnd - 30 * DAY_MS, newStart), newEnd];
+      case "all":
+        return [newStart, newEnd];
+      default: {
+        const start = Math.max(startMs, newStart);
+        const end = endMs >= oldBounds[1] ? newEnd : Math.min(endMs, newEnd);
+        return start < end ? [start, end] : todayRange(info, newStart, newEnd, timeZone);
+      }
+    }
   }
 
   // Node 測試入口；瀏覽器中 module 不存在，直接往下初始化 DOM。
@@ -342,6 +408,10 @@
       zonedTimeToUtc,
       normalizeRecord,
       computeMetrics,
+      latestRequests,
+      modelBreakdown,
+      todayRange,
+      rangeAfterRefresh,
     };
     return;
   }
@@ -357,12 +427,12 @@
   }
   if (!payload?.report) return;
 
-  const info = payload.report.info;
+  let info = payload.report.info;
   const slo = payload.slo;
   const timeZone = info.timezone;
-  const boundStartMs = Date.parse(info.start_utc);
-  const boundEndMs = Date.parse(info.end_utc);
-  const allRecords = (payload.report.records || []).map(normalizeRecord);
+  let boundStartMs = Date.parse(info.start_utc);
+  let boundEndMs = Date.parse(info.end_utc);
+  let allRecords = (payload.report.records || []).map(normalizeRecord);
 
   const state = {
     startMs: boundStartMs,
@@ -372,6 +442,7 @@
     filter: "",
     pages: { keys: 1, users: 1, models: 1, slow: 1, records: 1 },
     sorts: {},
+    expanded: { keys: new Set(), users: new Set() },
     rows: { keys: [], users: [], models: [], slow: [], records: [] },
   };
 
@@ -526,7 +597,7 @@
     add(metrics.totalTokens, tokenBadge(metrics.totalTokens));
     add(
       percentScaled4(metrics.failureNumerator, metrics.requests),
-      formatPercent(metrics.failureNumerator, metrics.requests),
+      `${formatInteger(metrics.failureNumerator)}/${formatInteger(metrics.requests)} (${formatPercent(metrics.failureNumerator, metrics.requests)})`,
     );
     add(metrics.p95LatencyMs, formatInteger(metrics.p95LatencyMs));
     add(metrics.p95TtftMs ?? 0, formatInteger(metrics.p95TtftMs ?? 0));
@@ -597,6 +668,8 @@
         search: `${first.model} ${first.provider || ""}`.toLowerCase(),
       }),
     );
+    for (const row of keys) row.detail = "key-latest";
+    for (const row of users) row.detail = "user-models";
     for (const row of [...keys, ...users, ...models]) {
       row.cells = [
         { sortValue: row.rank, content: String(row.rank) },
@@ -697,6 +770,74 @@
     return rows;
   }
 
+
+  function detailTable(headers, rows) {
+    const table = element("table", "detail-table");
+    const thead = document.createElement("thead");
+    const headRow = document.createElement("tr");
+    for (const header of headers) headRow.append(element("th", null, header));
+    thead.append(headRow);
+    const tbody = document.createElement("tbody");
+    for (const cells of rows) {
+      const tr = document.createElement("tr");
+      for (const cell of cells) {
+        const td = document.createElement("td");
+        if (typeof cell === "string") td.textContent = cell;
+        else td.append(cell);
+        tr.append(td);
+      }
+      tbody.append(tr);
+    }
+    table.append(thead, tbody);
+    return table;
+  }
+
+  function detailRow(row, colspan) {
+    const tr = element("tr", "detail-row");
+    const td = document.createElement("td");
+    td.colSpan = colspan;
+    if (row.detail === "key-latest") {
+      td.append(element("p", "detail-title", `最近 5 筆請求（目前區間共 ${formatInteger(row.metrics.requests)} 筆）`));
+      td.append(
+        detailTable(
+          ["時間", "模型", "使用者", "狀態", "Token", "費用", "延遲 (ms)", "Request ID"],
+          latestRequests(row.records, 5).map((record) => [
+            formatZonedDateTime(record.startMs, timeZone),
+            record.model,
+            userDisplay(record),
+            record.status,
+            tokenBadge(record.totalTokens),
+            `$${formatDecimal2(record.cost)}`,
+            formatInteger(record.latencyMs),
+            record.requestId,
+          ]),
+        ),
+      );
+    } else if (row.detail === "user-models") {
+      td.append(element("p", "detail-title", "各模型使用統計（目前區間）"));
+      td.append(
+        detailTable(
+          ["模型", "Provider", "請求數", "Token", "Prompt", "Completion", "費用", "失敗/總請求", "失敗率", "P95 延遲 (ms)", "最近請求"],
+          modelBreakdown(row.records).map((item) => [
+            item.model,
+            item.provider,
+            formatInteger(item.metrics.requests),
+            tokenBadge(item.metrics.totalTokens),
+            formatInteger(item.metrics.promptTokens),
+            formatInteger(item.metrics.completionTokens),
+            `$${formatDecimal2(item.metrics.cost)}`,
+            `${formatInteger(item.metrics.failureNumerator)}/${formatInteger(item.metrics.requests)}`,
+            formatPercent(item.metrics.failureNumerator, item.metrics.requests),
+            formatInteger(item.metrics.p95LatencyMs),
+            formatZonedDateTime(item.latestStartMs, timeZone),
+          ]),
+        ),
+      );
+    }
+    tr.append(td);
+    return tr;
+  }
+
   function renderPanel(kind) {
     const panel = panels.find((item) => panelKinds[item.id] === kind);
     const body = panel?.querySelector("tbody");
@@ -720,27 +861,49 @@
       tr.append(td);
       body.replaceChildren(tr);
     } else {
-      body.replaceChildren(
-        ...pageRows.map((row) => {
-          const tr = document.createElement("tr");
-          tr.dataset.search = row.search;
-          for (const cell of row.cells) {
-            const td = document.createElement("td");
-            if (cell.className) td.className = cell.className;
-            if (cell.title) td.title = cell.title;
-            if (cell.copyRequestId) {
-              td.dataset.copyRequestId = cell.copyRequestId;
-            }
-            if (typeof cell.content === "string") {
-              td.textContent = cell.content;
-            } else {
-              td.append(cell.content);
-            }
-            tr.append(td);
+      const rendered = [];
+      for (const row of pageRows) {
+        const tr = document.createElement("tr");
+        tr.dataset.search = row.search;
+        const expanded =
+          row.detail && state.expanded[kind]?.has(row.internalKey);
+        row.cells.forEach((cell, cellIndex) => {
+          const td = document.createElement("td");
+          if (cell.className) td.className = cell.className;
+          if (cell.title) td.title = cell.title;
+          if (cell.copyRequestId) {
+            td.dataset.copyRequestId = cell.copyRequestId;
           }
-          return tr;
-        }),
-      );
+          if (row.detail && cellIndex === 1 && typeof cell.content === "string") {
+            const button = element(
+              "button",
+              "expand-toggle",
+              `${expanded ? "▾" : "▸"} ${cell.content}`,
+            );
+            button.type = "button";
+            button.setAttribute("aria-expanded", String(Boolean(expanded)));
+            button.title =
+              row.detail === "key-latest"
+                ? "展開此金鑰最近 5 筆請求"
+                : "展開此使用者各模型統計";
+            button.dataset.expandKind = kind;
+            button.dataset.expandKey = row.internalKey;
+            td.append(button);
+          } else if (typeof cell.content === "string") {
+            td.textContent = cell.content;
+          } else {
+            td.append(cell.content);
+          }
+          tr.append(td);
+        });
+        rendered.push(tr);
+        if (expanded) {
+          rendered.push(
+            detailRow(row, panel.querySelectorAll("thead th").length || row.cells.length),
+          );
+        }
+      }
+      body.replaceChildren(...rendered);
     }
 
     if (kind === activeKind()) {
@@ -801,11 +964,15 @@
     }
   }
 
-  function applyTimeRange(startMs, endMs, preset, { updateUrl = true } = {}) {
+  function applyTimeRange(startMs, endMs, preset, { updateUrl = true, preserveUi = false } = {}) {
     state.startMs = Math.max(startMs, boundStartMs);
     state.endMs = Math.min(endMs, boundEndMs);
     state.preset = preset;
-    for (const kind of Object.keys(state.pages)) state.pages[kind] = 1;
+    if (!preserveUi) {
+      state.expanded.keys.clear();
+      state.expanded.users.clear();
+      for (const kind of Object.keys(state.pages)) state.pages[kind] = 1;
+    }
     if (timeError) timeError.hidden = true;
 
     const records = selectedRecords();
@@ -827,6 +994,7 @@
     if (startUtc) startUtc.textContent = isoUtc(state.startMs);
     if (endUtc) endUtc.textContent = isoUtc(state.endMs);
     document.title = `LiteLLM 每日脈動 · ${rangeLabelText()}`;
+    saveUiState();
 
     if (updateUrl) {
       try {
@@ -848,10 +1016,9 @@
 
   function presetRange(preset) {
     switch (preset) {
-      case "last-day": {
-        const start = zonedTimeToUtc(`${info.end_day}T00:00`, timeZone);
-        return [start ?? boundStartMs, boundEndMs];
-      }
+      case "today":
+      case "last-day":
+        return todayRange(info, boundStartMs, boundEndMs, timeZone);
       case "24h":
         return [boundEndMs - DAY_MS, boundEndMs];
       case "7d":
@@ -921,7 +1088,7 @@
 
   // ---------- 頁籤、篩選、排序、分頁 ----------
 
-  function activateTab(tab) {
+  function activateTab(tab, { preserveFilter = false } = {}) {
     const target = tab.getAttribute("aria-controls");
     tabs.forEach((item) => {
       const selected = item === tab;
@@ -932,11 +1099,14 @@
       panel.hidden = panel.id !== target;
     });
     if (filter) {
-      filter.value = "";
+      if (!preserveFilter) {
+        filter.value = "";
+        state.filter = "";
+      }
       filter.placeholder = tab.dataset.filterPlaceholder ?? "篩選目前資料表";
-      state.filter = "";
     }
     renderPanel(activeKind());
+    saveUiState();
   }
 
   tabs.forEach((tab, index) => {
@@ -962,6 +1132,7 @@
     state.filter = filter.value.trim().toLocaleLowerCase();
     state.pages[activeKind()] = 1;
     renderPanel(activeKind());
+    saveUiState();
   });
 
   document.querySelectorAll(".sort-button").forEach((button) => {
@@ -979,6 +1150,7 @@
       button.dataset.direction = ascending ? "asc" : "desc";
       state.pages[kind] = 1;
       renderPanel(kind);
+      saveUiState();
     });
   });
 
@@ -987,16 +1159,19 @@
       pageSizeSelect.value === "all" ? "all" : Number(pageSizeSelect.value);
     for (const kind of Object.keys(state.pages)) state.pages[kind] = 1;
     renderAllPanels();
+    saveUiState();
   });
   pagePrev?.addEventListener("click", () => {
     const kind = activeKind();
     state.pages[kind] = Math.max(state.pages[kind] - 1, 1);
     renderPanel(kind);
+    saveUiState();
   });
   pageNext?.addEventListener("click", () => {
     const kind = activeKind();
     state.pages[kind] += 1;
     renderPanel(kind);
+    saveUiState();
   });
   function jumpToPage() {
     const kind = activeKind();
@@ -1004,6 +1179,7 @@
     if (Number.isFinite(target) && target >= 1) {
       state.pages[kind] = Math.floor(target);
       renderPanel(kind);
+      saveUiState();
     }
   }
   pageGo?.addEventListener("click", jumpToPage);
@@ -1012,6 +1188,18 @@
       event.preventDefault();
       jumpToPage();
     }
+  });
+
+  document.addEventListener("click", (event) => {
+    const button = event.target.closest?.(".expand-toggle");
+    if (!button) return;
+    const kind = button.dataset.expandKind;
+    const key = button.dataset.expandKey;
+    if (!state.expanded[kind]) return;
+    if (state.expanded[kind].has(key)) state.expanded[kind].delete(key);
+    else state.expanded[kind].add(key);
+    renderPanel(kind);
+    saveUiState();
   });
 
   // ---------- Request ID 複製 ----------
@@ -1063,7 +1251,151 @@
     void copyRequestId(cell);
   });
 
+
+  // ---------- UI 狀態保存/還原（重新整理不切換畫面） ----------
+
+  const UI_STATE_KEY = "litellm-reporter-ui-v1";
+
+  function saveUiState() {
+    try {
+      const activeTab = tabs.find(
+        (tab) => tab.getAttribute("aria-selected") === "true",
+      );
+      window.sessionStorage.setItem(
+        UI_STATE_KEY,
+        JSON.stringify({
+          preset: state.preset,
+          startWall: utcToWallInput(state.startMs, timeZone),
+          endWall: utcToWallInput(state.endMs - MINUTE_MS, timeZone),
+          tabId: activeTab?.id ?? null,
+          filter: state.filter,
+          pageSize: state.pageSize,
+          pages: state.pages,
+          sorts: state.sorts,
+          expanded: {
+            keys: [...state.expanded.keys],
+            users: [...state.expanded.users],
+          },
+          scrollY: window.scrollY,
+        }),
+      );
+    } catch {
+      // sessionStorage 不可用時略過，不影響報表本身。
+    }
+  }
+
+  function loadUiState() {
+    try {
+      const raw = window.sessionStorage.getItem(UI_STATE_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  let scrollSaveTimer = null;
+  window.addEventListener(
+    "scroll",
+    () => {
+      if (scrollSaveTimer) return;
+      scrollSaveTimer = window.setTimeout(() => {
+        scrollSaveTimer = null;
+        saveUiState();
+      }, 250);
+    },
+    { passive: true },
+  );
+  window.addEventListener("beforeunload", saveUiState);
+
+  // ---------- 自動更新：原地換資料，不重新載入頁面 ----------
+
+  let refreshInFlight = false;
+
+  async function refreshInPlace() {
+    if (refreshInFlight || document.hidden) return;
+    refreshInFlight = true;
+    try {
+      const response = await fetch(window.location.pathname, {
+        cache: "no-store",
+        headers: { accept: "text/html" },
+      });
+      if (!response.ok) return;
+      const doc = new DOMParser().parseFromString(
+        await response.text(),
+        "text/html",
+      );
+      const nextData = doc.querySelector("#report-data");
+      if (!nextData) return;
+      const nextPayload = JSON.parse(nextData.textContent);
+      const nextInfo = nextPayload?.report?.info;
+      if (!nextInfo || nextInfo.generated_at === info.generated_at) return;
+
+      const oldBounds = [boundStartMs, boundEndMs];
+      info = nextInfo;
+      boundStartMs = Date.parse(info.start_utc);
+      boundEndMs = Date.parse(info.end_utc);
+      allRecords = (nextPayload.report.records || []).map(normalizeRecord);
+
+      const nextFooter = doc.querySelector(".footer > span:last-child");
+      const footer = document.querySelector(".footer > span:last-child");
+      if (nextFooter && footer) footer.textContent = nextFooter.textContent;
+      for (const input of [timeStartInput, timeEndInput]) {
+        if (!input) continue;
+        input.min = utcToWallInput(boundStartMs, timeZone);
+        input.max = utcToWallInput(boundEndMs - MINUTE_MS, timeZone);
+      }
+
+      const [startMs, endMs] = rangeAfterRefresh(
+        state.preset,
+        state.startMs,
+        state.endMs,
+        oldBounds,
+        [boundStartMs, boundEndMs],
+        info,
+        timeZone,
+      );
+      // preserveUi：頁籤、篩選、排序、分頁、展開與捲動位置都不動。
+      applyTimeRange(startMs, endMs, state.preset, { preserveUi: true });
+    } catch {
+      // 更新失敗就保留目前畫面，下一輪再試。
+    } finally {
+      refreshInFlight = false;
+    }
+  }
+
+  function startAutoRefresh() {
+    // 部署包裝應使用專用 meta；舊版 http-equiv refresh 在部分瀏覽器
+    // 即使移除元素也取消不了已排程的重新載入，所以不要再產生它。
+    const meta =
+      document.querySelector('meta[name="litellm-reporter-refresh"]') ||
+      document.querySelector('meta[http-equiv="refresh" i]');
+    if (!meta) return;
+    const seconds = Number.parseInt(meta.getAttribute("content") || "", 10);
+    if (!Number.isFinite(seconds) || seconds < 30) return;
+    if (!/^https?:$/.test(window.location.protocol)) return;
+    // 改由 JS 原地更新，移除 meta refresh 避免整頁重新載入切換畫面。
+    meta.remove();
+    window.setInterval(refreshInPlace, seconds * 1000);
+  }
+
   // ---------- 初始區間（支援 ?from=...&to=... 深連結） ----------
+
+  const savedUi = loadUiState();
+
+  function wallRange(startWall, endWall) {
+    const startMs = zonedTimeToUtc(startWall, timeZone);
+    const endMinuteMs = zonedTimeToUtc(endWall, timeZone);
+    if (
+      startMs == null ||
+      endMinuteMs == null ||
+      startMs >= endMinuteMs + MINUTE_MS ||
+      startMs < boundStartMs ||
+      endMinuteMs + MINUTE_MS > boundEndMs
+    ) {
+      return null;
+    }
+    return [startMs, endMinuteMs + MINUTE_MS];
+  }
 
   function initialRange() {
     try {
@@ -1071,26 +1403,56 @@
       const from = params.get("from");
       const to = params.get("to");
       if (from && to) {
-        const startMs = zonedTimeToUtc(from, timeZone);
-        const endMinuteMs = zonedTimeToUtc(to, timeZone);
-        if (
-          startMs != null &&
-          endMinuteMs != null &&
-          startMs < endMinuteMs + MINUTE_MS &&
-          startMs >= boundStartMs &&
-          endMinuteMs + MINUTE_MS <= boundEndMs
-        ) {
-          return [startMs, endMinuteMs + MINUTE_MS, "custom"];
+        const range = wallRange(from, to);
+        if (range) {
+          // 網址與上次操作相同時沿用上次的快速區間種類，否則視為自訂深連結。
+          const preset =
+            savedUi && savedUi.startWall === from && savedUi.endWall === to
+              ? savedUi.preset
+              : "custom";
+          return [...range, preset];
         }
       }
     } catch {
-      // 網址解析失敗時使用全部區間。
+      // 網址解析失敗時往下用保存狀態或預設區間。
     }
-    return [boundStartMs, boundEndMs, "all"];
+    if (savedUi?.startWall && savedUi?.endWall) {
+      const range = wallRange(savedUi.startWall, savedUi.endWall);
+      if (range) return [...range, savedUi.preset || "custom"];
+    }
+    const [startMs, endMs] = todayRange(info, boundStartMs, boundEndMs, timeZone);
+    return [startMs, endMs, "today"];
+  }
+
+  // 還原上次的頁籤、篩選、排序、分頁、展開與每頁筆數。
+  if (savedUi) {
+    if (savedUi.pageSize) {
+      state.pageSize = savedUi.pageSize;
+      if (pageSizeSelect) pageSizeSelect.value = String(savedUi.pageSize);
+    }
+    if (savedUi.pages) Object.assign(state.pages, savedUi.pages);
+    if (savedUi.sorts) state.sorts = savedUi.sorts;
+    if (savedUi.expanded) {
+      state.expanded.keys = new Set(savedUi.expanded.keys || []);
+      state.expanded.users = new Set(savedUi.expanded.users || []);
+    }
+    if (typeof savedUi.filter === "string") {
+      state.filter = savedUi.filter;
+      if (filter) filter.value = savedUi.filter;
+    }
+    const savedTab = tabs.find((tab) => tab.id === savedUi.tabId);
+    if (savedTab) activateTab(savedTab, { preserveFilter: true });
   }
 
   const [initialStart, initialEnd, initialPreset] = initialRange();
   applyTimeRange(initialStart, initialEnd, initialPreset, {
     updateUrl: false,
+    preserveUi: Boolean(savedUi),
   });
+  if (savedUi?.scrollY) {
+    window.requestAnimationFrame(() =>
+      window.scrollTo(0, savedUi.scrollY),
+    );
+  }
+  startAutoRefresh();
 })();
