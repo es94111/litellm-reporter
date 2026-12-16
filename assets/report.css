@@ -939,6 +939,74 @@ tbody tr:last-child td {
   color: var(--accent);
   background: var(--accent-soft);
 }
+.expand-toggle {
+  border: 0;
+  padding: 2px 4px;
+  background: transparent;
+  color: var(--accent-deep);
+  font: inherit;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+  border-radius: 6px;
+}
+
+.expand-toggle:hover {
+  background: var(--accent-soft);
+}
+
+.expand-toggle:focus-visible {
+  outline: 3px solid rgb(20 145 134 / 0.32);
+  outline-offset: 2px;
+}
+
+tbody tr.detail-row,
+tbody tr.detail-row:hover {
+  background: #f2f7f5;
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.detail-row > td {
+  padding: 14px 16px 18px;
+  text-align: left;
+  white-space: normal;
+}
+
+.detail-title {
+  margin: 0 0 10px;
+  color: var(--ink-strong);
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 720;
+}
+
+.detail-table {
+  font-size: 0.74rem;
+  background: var(--surface-raised);
+  border: 1px solid #d8e2df;
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.detail-table thead {
+  position: static;
+  background: #dcebe7;
+  color: #24474b;
+  box-shadow: none;
+}
+
+.detail-table th,
+.detail-table td {
+  padding: 8px 10px;
+}
+
+.detail-table th:first-child,
+.detail-table td:first-child,
+.detail-table th:nth-child(2),
+.detail-table td:nth-child(2) {
+  text-align: left;
+}
+
 
 .sort-button {
   width: 100%;

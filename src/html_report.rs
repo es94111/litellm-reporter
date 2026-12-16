@@ -136,11 +136,11 @@ pub fn render_html(report: &Report, slo: &SloConfig) -> Result<String, HtmlRepor
         <p class="section-kicker">時間切換</p>
         <h2 id="time-switch-title">查看不同時間的紀錄</h2>
       </div>
-      <p class="time-switch-summary" data-time-summary aria-live="polite">目前顯示全部報表區間</p>
+      <p class="time-switch-summary" data-time-summary aria-live="polite">目前顯示今天</p>
     </div>
     <div class="time-presets" role="group" aria-label="快速時間區間">
-      <button class="time-preset is-active" type="button" data-time-preset="all">全部區間</button>
-      <button class="time-preset" type="button" data-time-preset="last-day">最後一天</button>
+      <button class="time-preset is-active" type="button" data-time-preset="today">今天</button>
+      <button class="time-preset" type="button" data-time-preset="all">全部區間</button>
       <button class="time-preset" type="button" data-time-preset="24h">最近 24 小時</button>
       <button class="time-preset" type="button" data-time-preset="7d">最近 7 天</button>
       <button class="time-preset" type="button" data-time-preset="30d">最近 30 天</button>
@@ -464,7 +464,7 @@ fn virtual_key_panel(report: &Report) -> String {
         "panel-keys",
         "tab-keys",
         "Virtual Key 排行",
-        "",
+        "點 Alias 展開此金鑰最近 5 筆請求（時間、模型、使用者、狀態、Token、費用、延遲）。",
         &["#", "Alias", "使用者", "團隊"],
         &rows,
         report.virtual_keys.is_empty(),
@@ -498,7 +498,7 @@ fn user_panel(report: &Report) -> String {
         "panel-users",
         "tab-users",
         "使用者排行",
-        "優先以 Email 顯示，沒有 Email 時使用 User ID。",
+        "優先以 Email 顯示，沒有 Email 時使用 User ID。點使用者展開各模型統計（請求數、Token、費用、失敗/總請求、失敗率）。",
         &["#", "使用者", "User ID"],
         &rows,
         report.users.is_empty(),
@@ -668,13 +668,14 @@ fn records_panel(report: &Report) -> String {
 
 fn metrics_cells(metrics: &Metrics) -> String {
     format!(
-        r#"<td data-value="{cost}">${formatted_cost}</td><td data-value="{requests}">{requests}</td><td data-value="{tokens}">{formatted_tokens}</td><td data-value="{failure}">{formatted_failure}%</td><td data-value="{latency}">{formatted_latency}</td><td data-value="{ttft}">{formatted_ttft}</td><td data-value="{cache}">{formatted_cache}%</td><td data-value="{retries}">{retries}</td><td data-value="{peak}">{peak}</td>"#,
+        r#"<td data-value="{cost}">${formatted_cost}</td><td data-value="{requests}">{requests}</td><td data-value="{tokens}">{formatted_tokens}</td><td data-value="{failure}">{failed}/{requests} ({formatted_failure}%)</td><td data-value="{latency}">{formatted_latency}</td><td data-value="{ttft}">{formatted_ttft}</td><td data-value="{cache}">{formatted_cache}%</td><td data-value="{retries}">{retries}</td><td data-value="{peak}">{peak}</td>"#,
         cost = metrics.cost,
         formatted_cost = format_decimal(metrics.cost),
         requests = metrics.requests,
         tokens = metrics.total_tokens,
         formatted_tokens = format_token_value(metrics.total_tokens),
         failure = metrics.failure_rate_percent,
+        failed = metrics.failed_requests,
         formatted_failure = format_decimal(metrics.failure_rate_percent),
         latency = metrics.p95_latency_ms,
         formatted_latency = format_u64(metrics.p95_latency_ms),
@@ -904,6 +905,10 @@ mod tests {
         assert!(html.contains("data-time-start"));
         assert!(html.contains("data-time-end"));
         assert!(html.contains(r#"data-time-preset="7d""#));
+        // 預設區間是今天，不是全部區間。
+        assert!(html.contains(r#"data-time-preset="today">今天</button>"#));
+        assert!(html.contains("最近 5 筆請求"));
+        assert!(html.contains("各模型統計"));
         assert!(html.contains(r#"data-time-shift="-1""#));
         assert!(html.contains("查看不同時間的紀錄"));
         assert!(html.contains(r#"id="panel-records""#));
@@ -935,7 +940,7 @@ mod tests {
         let cells = metrics_cells(&metrics);
         assert!(cells.contains(r#"data-value="123.456">$123.46"#));
         assert!(cells.contains(r#"data-value="9876543">9,876,543"#));
-        assert!(cells.contains(r#"data-value="12.345">12.35%"#));
+        assert!(cells.contains(r#"data-value="12.345">0/1234567 (12.35%)"#));
         assert!(cells.contains(r#"data-value="123456">123,456"#));
         assert!(cells.contains(r#"data-value="65432">65,432"#));
         assert!(cells.contains(r#"data-value="98.76">98.76%"#));

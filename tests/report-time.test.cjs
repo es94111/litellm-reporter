@@ -117,3 +117,71 @@ test("空區間彙總為零", () => {
   assert.equal(report.formatPercent(0, 0), "0.00%");
   assert.equal(metrics.p95TtftMs, null);
 });
+
+test("預設區間是今天（報表結束日當天）", () => {
+  const info = { end_day: "2026-12-16" };
+  const boundStart = report.zonedTimeToUtc("2026-11-17T00:00", "Asia/Taipei");
+  const boundEnd = report.zonedTimeToUtc("2026-12-17T00:00", "Asia/Taipei");
+  const [start, end] = report.todayRange(info, boundStart, boundEnd, "Asia/Taipei");
+  assert.equal(report.utcToWallInput(start, "Asia/Taipei"), "2026-12-16T00:00");
+  assert.equal(end, boundEnd);
+});
+
+test("金鑰最近 5 筆請求依時間新到舊", () => {
+  const records = Array.from({ length: 8 }, (_, i) =>
+    record({
+      request_id: `req-${i}`,
+      model: `model-${i}`,
+      start_time: `2026-07-23T0${i}:00:00Z`,
+      end_time: `2026-07-23T0${i}:00:02Z`,
+    }),
+  );
+  const latest = report.latestRequests(records, 5);
+  assert.deepEqual(
+    latest.map((r) => r.requestId),
+    ["req-7", "req-6", "req-5", "req-4", "req-3"],
+  );
+});
+
+test("使用者各模型統計含請求數、Token、費用與失敗數", () => {
+  const rows = report.modelBreakdown([
+    record({ request_id: "a1", model: "model-a", cost: "0.30" }),
+    record({ request_id: "a2", model: "model-a", cost: "0.10", status: "failure" }),
+    record({ request_id: "b1", model: "model-b", cost: "0.50", total_tokens: 300 }),
+  ]);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].model, "model-b");
+  assert.equal(rows[1].model, "model-a");
+  assert.equal(rows[1].metrics.requests, 2);
+  assert.equal(rows[1].metrics.failed, 1);
+  assert.equal(rows[1].metrics.totalTokens, 200n);
+  assert.equal(report.formatDecimal2(rows[1].metrics.cost), "0.40");
+});
+
+test("自動更新後區間不切換：今天跟著新邊界、自訂保留原時間", () => {
+  const tz = "Asia/Taipei";
+  const day = 86_400_000;
+  const oldBounds = [
+    report.zonedTimeToUtc("2026-11-17T00:00", tz),
+    report.zonedTimeToUtc("2026-12-17T00:00", tz),
+  ];
+  const newBounds = [oldBounds[0] + day, oldBounds[1] + day];
+  const info = { end_day: "2026-12-17" };
+  const today = report.rangeAfterRefresh(
+    "today", oldBounds[1] - day, oldBounds[1], oldBounds, newBounds, info, tz,
+  );
+  assert.equal(report.utcToWallInput(today[0], tz), "2026-12-17T00:00");
+  assert.equal(today[1], newBounds[1]);
+
+  const customStart = report.zonedTimeToUtc("2026-12-10T08:00", tz);
+  const customEnd = report.zonedTimeToUtc("2026-12-12T08:00", tz);
+  assert.deepEqual(
+    report.rangeAfterRefresh("custom", customStart, customEnd, oldBounds, newBounds, info, tz),
+    [customStart, customEnd],
+  );
+  // 自訂結束時間原本跟著最新時，延伸到新結尾。
+  assert.deepEqual(
+    report.rangeAfterRefresh("custom", customStart, oldBounds[1], oldBounds, newBounds, info, tz),
+    [customStart, newBounds[1]],
+  );
+});
